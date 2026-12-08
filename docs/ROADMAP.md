@@ -48,8 +48,8 @@ Every number below came from running the thing, not from the docs.
 | # | Change | Expected | Effort |
 | - | - | - | - |
 | 1 | ✅ Wait over SSE `until=run`, resuming with `Last-Event-ID` (issue #1) | −1.3 s per trivial call; correct run-commit semantics; resumable after a dropped connection | ~120 lines |
-| 2 | Persist thread→workspace to `~/.local/state/capy-bridge/threads.json` | evidence survives a T3 or machine restart | ~30 lines |
-| 3 | `capy_stop_thread` → `POST /interrupt` | a runaway delegate becomes stoppable | ~20 lines |
+| 2 | ✅ Persist thread→workspace to `~/.local/state/capy-bridge/threads.json` (issue #2) | evidence survives a T3 or machine restart | ~30 lines |
+| 3 | ✅ `capy_stop_thread` → `POST /interrupt` (issue #2) | a runaway delegate becomes stoppable | ~20 lines |
 | 4 | Structured errors with `nextAction` | the calling agent knows whether to retry, ask a human, or fix a setting instead of guessing from prose | ~60 lines |
 
 ### P1 — capability
