@@ -81,6 +81,15 @@ Device by default: no cloud machine, no machine time billed. The device id is re
 A thread without a `projectId` always starts in a folder Capy creates on the device, and
 `deviceRoot` is refused for it — that is Capy's rule, not the bridge's.
 
+## How it waits
+
+`capy_delegate` and `capy_wait_thread` follow the thread over Server-Sent Events
+(`GET /threads/{id}/stream?until=run`), so a call returns when Capy's run actually commits, not one
+poll tick later. A dropped connection reconnects with `Last-Event-ID` and replays nothing twice.
+When the stream answers non-200, the bridge falls back to status polling.
+
+Measured on one machine: 4.05 s to the reply over SSE against 5.34 s polling every 3 s.
+
 ## The diff, in practice
 
 ```json

@@ -81,6 +81,11 @@ note(`wait_thread -> status=${waitedObj.status} reply=${JSON.stringify(waitedObj
 if (waitedObj.status !== "idle") throw new Error("expected idle");
 if (!waitedObj.reply.includes("acme/app#42")) throw new Error("reply not returned");
 
+const streamed = await (await fetch("http://127.0.0.1:8799/__last")).json();
+note(`stream stats -> ${JSON.stringify(streamed.streamStats)}`);
+if (streamed.streamStats.requests < 1) throw new Error("wait did not use the stream");
+if (streamed.streamStats.resumes < 1) throw new Error("stream did not resume with Last-Event-ID");
+
 const sent = await rpc("tools/call", { name: "capy_send_message", arguments: { threadId: createdObj.threadId, text: "now open the PR" } });
 note(`send_message -> ${JSON.stringify(JSON.parse(sent.result.content[0].text))}`);
 
