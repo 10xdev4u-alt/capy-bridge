@@ -57,8 +57,63 @@ function log(...args) {
   process.stderr.write(`[capy-mcp] ${args.join(" ")}\n`);
 }
 
+class CapyError extends Error {
+  constructor(message, { code, status, retryAfterMs } = {}) {
+    super(message);
+    this.code = code;
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+// What the calling agent should do about a failure, in a form it can act on without
+// parsing prose. Capy tags its errors, so the tag decides; status codes cover the rest.
+function nextActionFor(err) {
+  const code = err.code ?? "";
+  if (code === "capy/RateLimited" || (err.status ?? 0) >= 500) {
+    return { kind: "retry", afterMs: err.retryAfterMs ?? 5000 };
+  }
+  if (code === "capy/Unauthorized") {
+    return {
+      kind: "fix_setting",
+      setting: "CAPY_API_KEY",
+      say: "Mint a key at https://capy.ai/settings/api and save it to ~/.config/capy/api-key.",
+    };
+  }
+  if (code === "capy/Forbidden" || code === "capy/DeviceAccessDenied") {
+    return {
+      kind: "ask_human",
+      say: "Capy refused this for the key's principal. Check project access and device permissions.",
+    };
+  }
+  if (code === "capy/ThreadNotFound" || code === "capy/ProjectNotFound" || code === "capy/FileNotFound") {
+    return { kind: "give_up", say: "That id does not exist for this key. List projects and threads again." };
+  }
+  if (code === "capy/InvalidRequest") {
+    return { kind: "fix_setting", say: "Capy rejected the request; the message names the field." };
+  }
+  if (!err.status) {
+    return { kind: "retry", afterMs: 2000, say: "The API could not be reached." };
+  }
+  return { kind: "ask_human" };
+}
+
+function describeError(err) {
+  return {
+    error: {
+      code: err.code ?? (err.status ? `http_${err.status}` : "network_error"),
+      message: err.message,
+      nextAction: nextActionFor(err),
+    },
+  };
+}
+
 async function api(method, path, body) {
-  if (!KEY) throw new Error("CAPY_API_KEY is not set for the Capy MCP server.");
+  if (!KEY) {
+    throw new CapyError("CAPY_API_KEY is not set for the Capy MCP server.", {
+      code: "capy/Unauthorized",
+    });
+  }
   for (let attempt = 0; attempt < 4; attempt++) {
     const res = await fetch(`${API}${path}`, {
       method,
@@ -83,13 +138,19 @@ async function api(method, path, body) {
       json = { raw: text };
     }
     if (!res.ok) {
-      const code = json?.error?.code || json?.code || res.status;
-      const msg = json?.error?.message || json?.message || text.slice(0, 500);
-      throw new Error(`Capy API ${method} ${path} failed (${code}): ${msg}`);
+      const code = json?.error?.code || json?._tag || json?.code || res.status;
+      const msg =
+        json?.error?.message || json?.message || (json?._tag ? "Capy refused the request." : text.slice(0, 500));
+      const retryAfter = Number(res.headers.get("retry-after"));
+      throw new CapyError(`Capy API ${method} ${path} failed (${code}): ${msg}`, {
+        code,
+        status: res.status,
+        retryAfterMs: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : undefined,
+      });
     }
     return json;
   }
-  throw new Error("unreachable");
+  throw new CapyError("Capy API did not answer after retries.", { status: 503 });
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -535,10 +596,11 @@ async function handle(msg) {
         result: { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] },
       });
     } catch (err) {
+      const described = err instanceof CapyError ? describeError(err) : { error: { message: err.message } };
       return send({
         jsonrpc: "2.0",
         id,
-        result: { content: [{ type: "text", text: `Error: ${err.message}` }], isError: true },
+        result: { content: [{ type: "text", text: JSON.stringify(described, null, 2) }], isError: true },
       });
     }
   }

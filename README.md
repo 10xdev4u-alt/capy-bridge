@@ -124,6 +124,24 @@ node test/live-smoke.mjs         # one real thread on your device ("bridge-ok")
 The mock passes and the live test fails is the useful signal: it means an assumption about the
 API is wrong, not that the JSON parser broke.
 
+## Errors
+
+A failed tool call returns `isError` with a machine-readable body, so an agent knows whether to
+retry, ask the caller, or fix a setting without parsing prose:
+
+```json
+{
+  "error": {
+    "code": "capy/ThreadNotFound",
+    "message": "Capy API GET /threads/nope failed (capy/ThreadNotFound): Capy refused the request.",
+    "nextAction": { "kind": "give_up", "say": "That id does not exist for this key." }
+  }
+}
+```
+
+`kind` is one of `retry` (with `afterMs`), `fix_setting` (with the setting to change),
+`ask_human`, or `give_up`.
+
 ## Limitations
 
 - The Patch is read from the folder the bridge names, so it only works when the bridge and the
