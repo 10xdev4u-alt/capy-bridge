@@ -104,8 +104,24 @@ const noKey = spawn(process.execPath, [BRIDGE], { env: { ...process.env, CAPY_AP
 await new Promise((r) => noKey.stderr.once("data", r));
 noKey.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "capy_get_thread", arguments: { threadId: "x" } } })}\n`);
 const noKeyReply = await new Promise((r) => noKey.stdout.once("data", (d) => r(JSON.parse(String(d)))));
-note(`missing key -> isError=${noKeyReply.result.isError} ${noKeyReply.result.content[0].text}`);
+const noKeyErr = JSON.parse(noKeyReply.result.content[0].text).error;
+note(`missing key -> code=${noKeyErr.code} nextAction=${noKeyErr.nextAction.kind}`);
 if (!noKeyReply.result.isError) throw new Error("missing key should be an error");
+if (noKeyErr.nextAction.kind !== "fix_setting") throw new Error("a missing key should be fix_setting");
+
+const badArgs = await rpc("tools/call", {
+  name: "capy_create_thread",
+  arguments: { message: "x", deviceRoot: "/tmp/needs-a-project" },
+});
+const badArgsErr = JSON.parse(badArgs.result.content[0].text).error;
+note(`bad arguments -> code=${badArgsErr.code} nextAction=${badArgsErr.nextAction.kind}`);
+if (badArgsErr.nextAction.kind !== "fix_setting") throw new Error("bad arguments should be fix_setting");
+
+const notFound = await rpc("tools/call", { name: "capy_get_thread", arguments: { threadId: "nope" } });
+const notFoundErr = JSON.parse(notFound.result.content[0].text).error;
+note(`unknown thread -> code=${notFoundErr.code} nextAction=${notFoundErr.nextAction.kind}`);
+if (notFoundErr.code !== "capy/ThreadNotFound") throw new Error(`unexpected code ${notFoundErr.code}`);
+if (notFoundErr.nextAction.kind !== "give_up") throw new Error("an unknown thread should be give_up");
 noKey.kill();
 
 note("ALL CHECKS PASSED");
