@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 const threads = new Map();
 let polls = new Map();
 let lastCreate = null;
+const streamStats = { requests: 0, drops: 0, resumes: 0 };
 
 const server = createServer((req, res) => {
   let body = "";
@@ -14,7 +15,7 @@ const server = createServer((req, res) => {
       res.writeHead(code, { "Content-Type": "application/json" });
       res.end(JSON.stringify(obj));
     };
-    if (req.method === "GET" && url.pathname === "/__last") return send(200, { lastCreate });
+    if (req.method === "GET" && url.pathname === "/__last") return send(200, { lastCreate, streamStats });
     if (req.headers.authorization !== "Bearer test-key") return send(401, { error: { code: "capy/Unauthorized" } });
 
     if (req.method === "GET" && url.pathname === "/api/v1/projects") {
@@ -28,6 +29,29 @@ const server = createServer((req, res) => {
       polls.set(id, 0);
       return send(200, threads.get(id));
     }
+    const stream = url.pathname.match(/^\/api\/v1\/threads\/([^/]+)\/stream$/);
+    if (stream && req.method === "GET") {
+      const t = threads.get(stream[1]);
+      if (!t) return send(404, { error: { code: "capy/ThreadNotFound" } });
+      streamStats.requests++;
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+      // The first connection drops after one frame, so the client must resume with Last-Event-ID.
+      if (!req.headers["last-event-id"]) {
+        res.write(`event: transcript\nid: 1\ndata: ${JSON.stringify({ id: "m1", source: "user", text: "do the thing", createdAt: "2026-12-08T00:00:00Z" })}\n\n`);
+        setTimeout(() => {
+          streamStats.drops++;
+          res.destroy();
+        }, 20);
+        return;
+      }
+      streamStats.resumes++;
+      res.write(`event: transcript\nid: 2\ndata: ${JSON.stringify({ id: "m2", source: "assistant", text: "Done: opened acme/app#42.", createdAt: "2026-12-08T00:01:00Z" })}\n\n`);
+      res.write(`event: done\ndata: {}\n\n`);
+      t.status = "idle";
+      res.end();
+      return;
+    }
+
     const m = url.pathname.match(/^\/api\/v1\/threads\/([^/]+)(\/messages|\/message)?$/);
     if (m) {
       const id = m[1];

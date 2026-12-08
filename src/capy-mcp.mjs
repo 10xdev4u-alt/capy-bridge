@@ -119,8 +119,83 @@ function summary(thread, reply) {
 
 // A fresh thread reports idle before it picks up the first message, and a device thread can
 // stay idle while the desktop app runs the turn, so the agent's reply is the real signal.
-async function waitFor(threadId, timeoutSeconds) {
-  const deadline = Date.now() + timeoutSeconds * 1000;
+// Reads consecutive SSE frames out of a growing buffer, calling `onFrame` for each.
+function makeFrameParser(onFrame) {
+  let buffer = "";
+  return (chunk) => {
+    buffer += chunk;
+    let split;
+    while ((split = buffer.indexOf("\n\n")) >= 0) {
+      const frame = buffer.slice(0, split);
+      buffer = buffer.slice(split + 2);
+      const name = /^event: (.*)$/m.exec(frame)?.[1]?.trim();
+      const id = /^id: (.*)$/m.exec(frame)?.[1]?.trim();
+      const data = /^data: (.*)$/m.exec(frame)?.[1];
+      let parsed = null;
+      if (data) {
+        try {
+          parsed = JSON.parse(data);
+        } catch {}
+      }
+      onFrame({ name, id, data: parsed });
+    }
+  };
+}
+
+// Waits for a run to commit over SSE. Returns null when streaming is unavailable, so the
+// caller can fall back to polling; otherwise the last reply seen and whether it timed out.
+async function streamUntilRun(threadId, deadline) {
+  let lastEventId;
+  let reply = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(1000, deadline - Date.now()));
+    let res;
+    try {
+      res = await fetch(`${API}/threads/${threadId}/stream?until=run`, {
+        headers: {
+          Authorization: `Bearer ${KEY}`,
+          Accept: "text/event-stream",
+          ...(lastEventId ? { "Last-Event-ID": lastEventId } : {}),
+        },
+        signal: controller.signal,
+      });
+    } catch {
+      clearTimeout(timer);
+      return { reply, timedOut: true };
+    }
+    if (!res.ok) {
+      clearTimeout(timer);
+      return null;
+    }
+    let finished = false;
+    const parse = makeFrameParser((frame) => {
+      if (frame.id) lastEventId = frame.id;
+      if (frame.name === "transcript" && frame.data?.source === "assistant" && frame.data.text) {
+        reply = frame.data.text;
+      }
+      if (frame.name === "done") finished = true;
+    });
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    try {
+      while (!finished) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parse(decoder.decode(value, { stream: true }));
+      }
+    } catch {
+      // A dropped connection reconnects below with Last-Event-ID.
+    }
+    clearTimeout(timer);
+    if (finished) return { reply };
+    if (Date.now() > deadline) return { reply, timedOut: true };
+    if (reply && attempt === 2) return { reply };
+  }
+  return { reply, timedOut: true };
+}
+
+async function pollUntilReply(threadId, deadline) {
   let thread = await api("GET", `/threads/${threadId}`);
   let reply = null;
   for (;;) {
@@ -129,9 +204,25 @@ async function waitFor(threadId, timeoutSeconds) {
       if (reply || thread.ask?.text) return summary(thread, reply);
     }
     if (Date.now() > deadline) return { ...summary(thread, reply), timedOut: true };
-    await sleep(3000);
+    await sleep(1500);
     thread = await api("GET", `/threads/${threadId}`);
   }
+}
+
+async function waitFor(threadId, timeoutSeconds) {
+  const deadline = Date.now() + timeoutSeconds * 1000;
+  const streamed = await streamUntilRun(threadId, deadline);
+  if (streamed?.reply) {
+    const thread = await api("GET", `/threads/${threadId}`);
+    const out = summary(thread, { text: streamed.reply });
+    return streamed.timedOut ? { ...out, timedOut: true } : out;
+  }
+  if (streamed?.timedOut) {
+    const thread = await api("GET", `/threads/${threadId}`);
+    return { ...summary(thread, streamed.reply ? { text: streamed.reply } : null), timedOut: true };
+  }
+  // Streaming unavailable (a non-200 answer): fall back to status polling.
+  return pollUntilReply(threadId, deadline);
 }
 
 // A delegated thread's workspace, by thread id, so its result comes back with evidence.
