@@ -242,8 +242,15 @@ function loadWorkspaces() {
 
 const WORKSPACES = loadWorkspaces();
 
+const MAX_REMEMBERED = 200;
+
 function rememberWorkspace(threadId, dir) {
   WORKSPACES.set(threadId, dir);
+  // Thread ids are ULIDs, and the map is written in insertion order, so the oldest entries
+  // are the first ones out. Without this the file grows for the life of the machine.
+  while (WORKSPACES.size > MAX_REMEMBERED) {
+    WORKSPACES.delete(WORKSPACES.keys().next().value);
+  }
   try {
     mkdirSync(dirname(STATE_FILE), { recursive: true });
     writeFileSync(STATE_FILE, `${JSON.stringify(Object.fromEntries(WORKSPACES), null, 2)}\n`, {
