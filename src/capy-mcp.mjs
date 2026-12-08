@@ -596,7 +596,12 @@ async function handle(msg) {
         result: { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] },
       });
     } catch (err) {
-      const described = err instanceof CapyError ? describeError(err) : { error: { message: err.message } };
+      // Anything that is not a Capy answer is a local problem the caller can fix by
+      // correcting its arguments, so it still gets a nextAction.
+      const described =
+        err instanceof CapyError
+          ? describeError(err)
+          : { error: { code: "bridge/invalid_arguments", message: err.message, nextAction: { kind: "fix_setting" } } };
       return send({
         jsonrpc: "2.0",
         id,

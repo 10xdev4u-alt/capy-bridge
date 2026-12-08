@@ -109,6 +109,14 @@ note(`missing key -> code=${noKeyErr.code} nextAction=${noKeyErr.nextAction.kind
 if (!noKeyReply.result.isError) throw new Error("missing key should be an error");
 if (noKeyErr.nextAction.kind !== "fix_setting") throw new Error("a missing key should be fix_setting");
 
+const badArgs = await rpc("tools/call", {
+  name: "capy_create_thread",
+  arguments: { message: "x", deviceRoot: "/tmp/needs-a-project" },
+});
+const badArgsErr = JSON.parse(badArgs.result.content[0].text).error;
+note(`bad arguments -> code=${badArgsErr.code} nextAction=${badArgsErr.nextAction.kind}`);
+if (badArgsErr.nextAction.kind !== "fix_setting") throw new Error("bad arguments should be fix_setting");
+
 const notFound = await rpc("tools/call", { name: "capy_get_thread", arguments: { threadId: "nope" } });
 const notFoundErr = JSON.parse(notFound.result.content[0].text).error;
 note(`unknown thread -> code=${notFoundErr.code} nextAction=${notFoundErr.nextAction.kind}`);
