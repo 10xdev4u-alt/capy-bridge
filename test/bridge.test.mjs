@@ -1,5 +1,6 @@
 // Drives the bridge over stdio exactly as an MCP client would.
 import { spawn } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 const BRIDGE = fileURLToPath(new URL("../src/capy-mcp.mjs", import.meta.url));
@@ -64,7 +65,8 @@ note(`create body device -> ${JSON.stringify(body.lastCreate.device)}`);
 if (body.lastCreate.device?.deviceId !== "device_test") throw new Error("thread was not pinned to the device");
 
 const fixture = "/tmp/capy-ws-fixture";
-await Bun.write(`${fixture}/note.txt`, "hello");
+await mkdir(fixture, { recursive: true });
+await writeFile(`${fixture}/note.txt`, "hello");
 const withWs = await rpc("tools/call", {
   name: "capy_create_thread",
   arguments: { message: "x", workspace: fixture },
