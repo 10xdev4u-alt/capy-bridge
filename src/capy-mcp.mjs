@@ -1,0 +1,435 @@
+#!/usr/bin/env node
+// Capy <-> MCP bridge. Exposes Capy threads as MCP tools over stdio so any MCP
+// client (T3 Code, Claude Code, Codex, ...) can delegate work to Capy.
+//
+//   CAPY_API_KEY   required, minted in Capy under Settings -> API
+//   CAPY_API_URL   optional, defaults to https://api.capy.ai/api/v1
+
+import { execFileSync } from "node:child_process";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const API = (process.env.CAPY_API_URL || "https://api.capy.ai/api/v1").replace(/\/+$/, "");
+
+// The key comes from the environment, else from a file, so a desktop app that never
+// sourced a shell profile still works: ~/.config/capy/api-key, chmod 600.
+function readKey() {
+  if (process.env.CAPY_API_KEY) return process.env.CAPY_API_KEY.trim();
+  for (const p of [
+    join(homedir(), ".config", "capy", "api-key"),
+    fileURLToPath(new URL("./.capy-key", import.meta.url)),
+  ]) {
+    try {
+      const value = readFileSync(p, "utf8").trim();
+      if (value) return value;
+    } catch {}
+  }
+  return "";
+}
+
+const KEY = readKey();
+
+// Threads run on the paired device by default, so delegation costs no cloud machine time.
+// The device id comes from CAPY_DEVICE_ID, else from the desktop app's registration file.
+function readDeviceId() {
+  if (process.env.CAPY_DEVICE_ID) return process.env.CAPY_DEVICE_ID.trim();
+  for (const p of [
+    join(homedir(), ".config", "Capy", "device-ids.json"),
+    join(homedir(), ".config", "capy", "device-ids.json"),
+  ]) {
+    try {
+      const orgs = JSON.parse(readFileSync(p, "utf8")).orgs || {};
+      const id = Object.values(orgs)[0];
+      if (typeof id === "string" && id) return id;
+    } catch {}
+  }
+  return "";
+}
+
+const DEVICE_ID = readDeviceId();
+const DEVICE_ROOT = (process.env.CAPY_DEVICE_ROOT || "").trim();
+const VERSION = "0.1.0";
+const TERMINAL = new Set(["idle", "failed", "waiting"]);
+
+function log(...args) {
+  process.stderr.write(`[capy-mcp] ${args.join(" ")}\n`);
+}
+
+async function api(method, path, body) {
+  if (!KEY) throw new Error("CAPY_API_KEY is not set for the Capy MCP server.");
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const res = await fetch(`${API}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${KEY}`,
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (res.status === 429 || res.status >= 500) {
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+        continue;
+      }
+    }
+    const text = await res.text();
+    let json;
+    try {
+      json = text ? JSON.parse(text) : {};
+    } catch {
+      json = { raw: text };
+    }
+    if (!res.ok) {
+      const code = json?.error?.code || json?.code || res.status;
+      const msg = json?.error?.message || json?.message || text.slice(0, 500);
+      throw new Error(`Capy API ${method} ${path} failed (${code}): ${msg}`);
+    }
+    return json;
+  }
+  throw new Error("unreachable");
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function lastAssistant(threadId) {
+  const page = await api("GET", `/threads/${threadId}/messages?limit=50`);
+  const items = page.items || [];
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].source === "assistant" && items[i].text) return items[i];
+  }
+  return null;
+}
+
+function summary(thread, reply) {
+  const out = {
+    threadId: thread.id,
+    status: thread.status,
+    title: thread.title,
+    needsYou: thread.needsYou ?? false,
+    ...(thread.ask?.text ? { ask: thread.ask.text } : {}),
+    url: `https://capy.ai/t/${thread.id}`,
+  };
+  if (reply) out.reply = reply.text;
+  if (WORKSPACES.has(thread.id)) out.workspace = workspaceReport(WORKSPACES.get(thread.id));
+  return out;
+}
+
+// A fresh thread reports idle before it picks up the first message, and a device thread can
+// stay idle while the desktop app runs the turn, so the agent's reply is the real signal.
+async function waitFor(threadId, timeoutSeconds) {
+  const deadline = Date.now() + timeoutSeconds * 1000;
+  let thread = await api("GET", `/threads/${threadId}`);
+  let reply = null;
+  for (;;) {
+    if (TERMINAL.has(thread.status) || thread.ask?.text) {
+      reply = await lastAssistant(threadId);
+      if (reply || thread.ask?.text) return summary(thread, reply);
+    }
+    if (Date.now() > deadline) return { ...summary(thread, reply), timedOut: true };
+    await sleep(3000);
+    thread = await api("GET", `/threads/${threadId}`);
+  }
+}
+
+// A delegated thread's workspace, by thread id, so its result comes back with evidence.
+const WORKSPACES = new Map();
+
+const workspaceBrief = (dir) =>
+  `Work only inside ${dir} on this machine. Create it if it does not exist, and put every file you create or change there.\n\n`;
+
+function listFiles(dir, limit = 60) {
+  const out = [];
+  const walk = (current, depth) => {
+    if (out.length >= limit || depth > 3) return;
+    let entries;
+    try {
+      entries = readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (out.length >= limit) return;
+      if (entry.name === ".git" || entry.name === "node_modules" || entry.name === "__pycache__") continue;
+      const full = `${current}/${entry.name}`;
+      if (entry.isDirectory()) walk(full, depth + 1);
+      else {
+        try {
+          const stat = statSync(full);
+          out.push({ path: full, bytes: stat.size, modified: stat.mtime.toISOString() });
+        } catch {}
+      }
+    }
+  };
+  walk(dir, 0);
+  return out;
+}
+
+// What the agent left behind, so the caller checks work instead of trusting the reply.
+function workspaceReport(dir) {
+  if (!dir) return undefined;
+  try {
+    if (!statSync(dir).isDirectory()) return undefined;
+  } catch {
+    return { path: dir, present: false };
+  }
+  const git = (...args) =>
+    execFileSync("git", ["-C", dir, ...args], {
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  let isRepo = true;
+  try {
+    git("rev-parse", "--is-inside-work-tree");
+  } catch {
+    isRepo = false;
+  }
+  if (!isRepo) return { path: dir, present: true, git: false, files: listFiles(dir) };
+  const report = { path: dir, present: true, git: true };
+  try {
+    report.branch = git("rev-parse", "--abbrev-ref", "HEAD").trim();
+    report.status = git("status", "--porcelain").trim() || "clean";
+    report.diffStat = git("diff", "HEAD", "--stat").trim() || "";
+    const patch = git("diff", "HEAD");
+    report.patch = patch.length > 20000 ? `${patch.slice(0, 20000)}\n[truncated]` : patch;
+  } catch {
+    report.empty = true;
+  }
+  return report;
+}
+
+const TOOLS = [
+  {
+    name: "capy_delegate",
+    description:
+      "Hand a task to a Capy cloud agent and wait for its reply. Creates a Capy thread in a project and returns the agent's final message. Best for work that suits a separate parallel agent: long refactors, research, multi-file changes that end in a pull request.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        message: { type: "string", description: "The task, written as a complete brief for an agent with no other context." },
+        projectId: { type: "string", description: "Capy project id. Omit only for tasks that need no repository." },
+        title: { type: "string", description: "Short thread title." },
+        model: { type: "string", description: "Optional model id, such as 'claude-sonnet-4-5'. Omit for the project default." },
+        machineSize: { type: "string", enum: ["small", "medium", "large", "ultra", "hyper", "bigguy"], description: "Cloud machine size. Ignored when the thread runs on the device." },
+        runOn: { type: "string", enum: ["device", "cloud"], description: "Default device: runs in a folder on the paired computer, no cloud machine time. cloud needs credits." },
+        deviceId: { type: "string", description: "Paired device id. Defaults to this machine's." },
+        deviceRoot: { type: "string", description: "Folder on the device to work in, which needs a projectId. Without one the thread starts in a folder Capy creates, named after the thread id." },
+        workspace: { type: "string", description: "Absolute folder the agent must work in, created if missing. The result then carries that folder's files, or its git status and diff, so you can verify the work instead of trusting the reply." },
+        timeoutSeconds: { type: "integer", description: "How long to wait for the reply. Default 900." },
+      },
+      required: ["message"],
+    },
+  },
+  {
+    name: "capy_create_thread",
+    description:
+      "Start a Capy thread without waiting. Returns the thread id so the work runs in the background and you can check it later with capy_wait_thread.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        message: { type: "string" },
+        projectId: { type: "string" },
+        title: { type: "string" },
+        model: { type: "string" },
+        machineSize: { type: "string", enum: ["small", "medium", "large", "ultra", "hyper", "bigguy"] },
+        runOn: { type: "string", enum: ["device", "cloud"], description: "Default device." },
+        deviceId: { type: "string" },
+        deviceRoot: { type: "string" },
+      },
+      required: ["message"],
+    },
+  },
+  {
+    name: "capy_send_message",
+    description: "Send a follow-up message to an existing Capy thread.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string" },
+        text: { type: "string" },
+        delivery: { type: "string", enum: ["queue", "steer", "interrupt"], description: "Default queue: wait until current work finishes." },
+      },
+      required: ["threadId", "text"],
+    },
+  },
+  {
+    name: "capy_wait_thread",
+    description:
+      "Block until a Capy thread stops working (idle, waiting on you, or failed) and return its latest reply.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string" },
+        timeoutSeconds: { type: "integer", description: "Default 900." },
+      },
+      required: ["threadId"],
+    },
+  },
+  {
+    name: "capy_get_thread",
+    description: "Read a Capy thread's status, title, and whether it needs you.",
+    inputSchema: {
+      type: "object",
+      properties: { threadId: { type: "string" } },
+      required: ["threadId"],
+    },
+  },
+  {
+    name: "capy_thread_transcript",
+    description: "Read the recent transcript of a Capy thread.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string" },
+        limit: { type: "integer", description: "Default 20, max 200." },
+      },
+      required: ["threadId"],
+    },
+  },
+  {
+    name: "capy_list_projects",
+    description: "List Capy projects with their ids, so you can pick a projectId for delegation.",
+    inputSchema: { type: "object", properties: {} },
+  },
+];
+
+// `runOn` defaults to the device: no cloud machine, no machine time billed.
+function threadBody(args) {
+  const body = { requestId: crypto.randomUUID(), message: args.message };
+  if (args.workspace) body.message = workspaceBrief(args.workspace) + args.message;
+  for (const key of ["projectId", "title", "model", "machineSize"]) {
+    if (args[key]) body[key] = args[key];
+  }
+  const deviceId = args.deviceId || (args.runOn === "cloud" ? "" : DEVICE_ID);
+  if (deviceId) {
+    const root = args.deviceRoot || DEVICE_ROOT;
+    // Capy only links a folder into a thread that belongs to a project; without one the
+    // thread always starts in a folder Capy creates.
+    if (root && !args.projectId) {
+      throw new Error(
+        "deviceRoot needs a projectId: a thread without a project always starts in a folder Capy creates on the device.",
+      );
+    }
+    body.device = {
+      deviceId,
+      workspace: root ? { kind: "linked", root } : { kind: "worktree" },
+    };
+  }
+  return body;
+}
+
+async function callTool(name, args) {
+  switch (name) {
+    case "capy_delegate": {
+      const created = await api("POST", "/threads", threadBody(args));
+      if (args.workspace) WORKSPACES.set(created.id, args.workspace);
+      return waitFor(created.id, args.timeoutSeconds ?? 900);
+    }
+    case "capy_create_thread": {
+      const created = await api("POST", "/threads", threadBody(args));
+      if (args.workspace) WORKSPACES.set(created.id, args.workspace);
+      return summary(created);
+    }
+    case "capy_send_message": {
+      const receipt = await api("POST", `/threads/${args.threadId}/message`, {
+        text: args.text,
+        delivery: args.delivery || "queue",
+        clientKey: crypto.randomUUID(),
+      });
+      return { threadId: args.threadId, ...receipt };
+    }
+    case "capy_wait_thread":
+      return waitFor(args.threadId, args.timeoutSeconds ?? 900);
+    case "capy_get_thread":
+      return summary(await api("GET", `/threads/${args.threadId}`));
+    case "capy_thread_transcript": {
+      const page = await api("GET", `/threads/${args.threadId}/messages?limit=${Math.min(args.limit ?? 20, 200)}`);
+      return {
+        threadId: args.threadId,
+        messages: (page.items || []).map((m) => ({ source: m.source, createdAt: m.createdAt, text: m.text })),
+      };
+    }
+    case "capy_list_projects": {
+      const list = await api("GET", "/projects");
+      return {
+        projects: (list.items || list.projects || []).map((p) => ({
+          id: p.id,
+          name: p.name,
+          code: p.code,
+          repositories: (p.repositories || p.repos || []).map((r) => r.fullName || r.name || r),
+        })),
+      };
+    }
+    default:
+      throw new Error(`Unknown tool: ${name}`);
+  }
+}
+
+function send(msg) {
+  process.stdout.write(`${JSON.stringify(msg)}\n`);
+}
+
+async function handle(msg) {
+  const { id, method, params } = msg;
+  if (method === "initialize") {
+    return send({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: params?.protocolVersion || "2024-11-05",
+        capabilities: { tools: {} },
+        serverInfo: { name: "capy", version: VERSION },
+      },
+    });
+  }
+  if (method === "tools/list") {
+    return send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+  }
+  if (method === "tools/call") {
+    try {
+      const result = await callTool(params?.name, params?.arguments || {});
+      return send({
+        jsonrpc: "2.0",
+        id,
+        result: { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] },
+      });
+    } catch (err) {
+      return send({
+        jsonrpc: "2.0",
+        id,
+        result: { content: [{ type: "text", text: `Error: ${err.message}` }], isError: true },
+      });
+    }
+  }
+  if (method === "ping") {
+    return send({ jsonrpc: "2.0", id, result: {} });
+  }
+  if (id !== undefined) {
+    send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
+  }
+}
+
+let buffer = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let idx;
+  while ((idx = buffer.indexOf("\n")) !== -1) {
+    const line = buffer.slice(0, idx).trim();
+    buffer = buffer.slice(idx + 1);
+    if (!line) continue;
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      log("dropping unparseable line");
+      continue;
+    }
+    handle(msg).catch((err) => log("handler error:", err.message));
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+log(`ready, api=${API}, key=${KEY ? "set" : "MISSING"}`);

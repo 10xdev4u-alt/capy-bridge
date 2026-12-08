@@ -1,0 +1,64 @@
+// Minimal stand-in for api.capy.ai used to test the bridge end to end.
+import { createServer } from "node:http";
+
+const threads = new Map();
+let polls = new Map();
+let lastCreate = null;
+
+const server = createServer((req, res) => {
+  let body = "";
+  req.on("data", (c) => (body += c));
+  req.on("end", () => {
+    const url = new URL(req.url, "http://x");
+    const send = (code, obj) => {
+      res.writeHead(code, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(obj));
+    };
+    if (req.method === "GET" && url.pathname === "/__last") return send(200, { lastCreate });
+    if (req.headers.authorization !== "Bearer test-key") return send(401, { error: { code: "capy/Unauthorized" } });
+
+    if (req.method === "GET" && url.pathname === "/api/v1/projects") {
+      return send(200, { items: [{ id: "proj_1", name: "newgenGitHb", code: "NGG", repositories: [{ fullName: "acme/app" }] }] });
+    }
+    if (req.method === "POST" && url.pathname === "/api/v1/threads") {
+      const req_ = JSON.parse(body);
+      lastCreate = req_;
+      const id = `thr_${threads.size + 1}`;
+      threads.set(id, { id, projectId: req_.projectId ?? null, title: req_.title ?? req_.message.slice(0, 40), status: "working" });
+      polls.set(id, 0);
+      return send(200, threads.get(id));
+    }
+    const m = url.pathname.match(/^\/api\/v1\/threads\/([^/]+)(\/messages|\/message)?$/);
+    if (m) {
+      const id = m[1];
+      const t = threads.get(id);
+      if (!t) return send(404, { error: { code: "capy/ThreadNotFound" } });
+      if (!m[2] && req.method === "GET") {
+        const n = (polls.get(id) || 0) + 1;
+        polls.set(id, n);
+        if (n >= 2) t.status = "idle";
+        return send(200, { ...t, needsYou: false });
+      }
+      if (m[2] === "/messages" && req.method === "GET") {
+        return send(200, {
+          items: [
+            { id: "m1", source: "user", text: "do the thing", createdAt: "2026-12-08T00:00:00Z" },
+            { id: "m2", source: "assistant", text: "Done: opened acme/app#42.", createdAt: "2026-12-08T00:01:00Z" },
+          ],
+          cursor: null,
+          beforeCursor: null,
+        });
+      }
+      if (m[2] === "/message" && req.method === "POST") {
+        polls.set(id, 0);
+        t.status = "working";
+        return send(200, { messageId: "m3", admitted: true, deduped: false });
+      }
+    }
+    send(404, { error: { code: "not_found" } });
+  });
+});
+
+server.listen(Number(process.env.PORT || 8799), "127.0.0.1", () => {
+  process.stdout.write(`mock listening on ${server.address().port}\n`);
+});

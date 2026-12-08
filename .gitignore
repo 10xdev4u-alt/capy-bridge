@@ -1,0 +1,4 @@
+node_modules/
+*.log
+.capy-key
+.DS_Store

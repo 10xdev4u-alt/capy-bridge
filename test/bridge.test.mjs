@@ -1,0 +1,100 @@
+// Drives the bridge over stdio exactly as an MCP client would.
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const BRIDGE = fileURLToPath(new URL("../src/capy-mcp.mjs", import.meta.url));
+const server = spawn(process.execPath, [BRIDGE], {
+  env: {
+    ...process.env,
+    CAPY_API_KEY: "test-key",
+    CAPY_API_URL: "http://127.0.0.1:8799/api/v1",
+    CAPY_DEVICE_ID: "device_test",
+  },
+  stdio: ["pipe", "pipe", "pipe"],
+});
+
+let buf = "";
+const pending = new Map();
+let nextId = 1;
+
+server.stdout.on("data", (d) => {
+  buf += d;
+  let i;
+  while ((i = buf.indexOf("\n")) !== -1) {
+    const line = buf.slice(0, i).trim();
+    buf = buf.slice(i + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    const resolve = pending.get(msg.id);
+    if (resolve) {
+      pending.delete(msg.id);
+      resolve(msg);
+    }
+  }
+});
+server.stderr.on("data", (d) => process.stderr.write(`[bridge] ${d}`));
+
+function rpc(method, params) {
+  const id = nextId++;
+  server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  return new Promise((resolve) => pending.set(id, resolve));
+}
+
+function note(text) {
+  process.stderr.write(`[test] ${text}\n`);
+}
+
+const init = await rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+note(`initialize -> ${JSON.stringify(init.result.serverInfo)} proto=${init.result.protocolVersion}`);
+
+const list = await rpc("tools/list", {});
+note(`tools/list -> ${list.result.tools.map((t) => t.name).join(", ")}`);
+
+const projects = await rpc("tools/call", { name: "capy_list_projects", arguments: {} });
+note(`list_projects -> ${projects.result.content[0].text.replace(/\s+/g, " ")}`);
+
+const created = await rpc("tools/call", { name: "capy_create_thread", arguments: { message: "find the slow test", projectId: "proj_1" } });
+const createdObj = JSON.parse(created.result.content[0].text);
+note(`create_thread -> ${createdObj.threadId} status=${createdObj.status}`);
+if (createdObj.status !== "working") throw new Error("expected working");
+if (createdObj.title !== "find the slow test") throw new Error(`bad title ${createdObj.title}`);
+
+const body = await (await fetch("http://127.0.0.1:8799/__last")).json();
+note(`create body device -> ${JSON.stringify(body.lastCreate.device)}`);
+if (body.lastCreate.device?.deviceId !== "device_test") throw new Error("thread was not pinned to the device");
+
+const fixture = "/tmp/capy-ws-fixture";
+await Bun.write(`${fixture}/note.txt`, "hello");
+const withWs = await rpc("tools/call", {
+  name: "capy_create_thread",
+  arguments: { message: "x", workspace: fixture },
+});
+const wsObj = JSON.parse(withWs.result.content[0].text);
+note(`workspace report -> present=${wsObj.workspace?.present} files=${wsObj.workspace?.files?.length}`);
+if (wsObj.workspace?.files?.length !== 1) throw new Error("workspace report missing files");
+
+const waited = await rpc("tools/call", { name: "capy_wait_thread", arguments: { threadId: createdObj.threadId, timeoutSeconds: 60 } });
+const waitedObj = JSON.parse(waited.result.content[0].text);
+note(`wait_thread -> status=${waitedObj.status} reply=${JSON.stringify(waitedObj.reply)}`);
+if (waitedObj.status !== "idle") throw new Error("expected idle");
+if (!waitedObj.reply.includes("acme/app#42")) throw new Error("reply not returned");
+
+const sent = await rpc("tools/call", { name: "capy_send_message", arguments: { threadId: createdObj.threadId, text: "now open the PR" } });
+note(`send_message -> ${JSON.stringify(JSON.parse(sent.result.content[0].text))}`);
+
+const delegated = await rpc("tools/call", { name: "capy_delegate", arguments: { message: "second task", timeoutSeconds: 60 } });
+const delObj = JSON.parse(delegated.result.content[0].text);
+note(`delegate -> ${delObj.threadId} status=${delObj.status} reply=${JSON.stringify(delObj.reply)}`);
+if (delObj.status !== "idle") throw new Error("delegate did not return terminal status");
+
+const noKey = spawn(process.execPath, [BRIDGE], { env: { ...process.env, CAPY_API_KEY: "", CAPY_DEVICE_ID: "x", HOME: "/tmp/empty-home-no-key" }, stdio: ["pipe", "pipe", "pipe"] });
+await new Promise((r) => noKey.stderr.once("data", r));
+noKey.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "capy_get_thread", arguments: { threadId: "x" } } })}\n`);
+const noKeyReply = await new Promise((r) => noKey.stdout.once("data", (d) => r(JSON.parse(String(d)))));
+note(`missing key -> isError=${noKeyReply.result.isError} ${noKeyReply.result.content[0].text}`);
+if (!noKeyReply.result.isError) throw new Error("missing key should be an error");
+noKey.kill();
+
+note("ALL CHECKS PASSED");
+server.kill();
+process.exit(0);

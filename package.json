@@ -1,0 +1,40 @@
+{
+  "name": "capy-bridge",
+  "version": "0.1.0",
+  "description": "MCP server that lets any coding agent delegate work to Capy threads and get the diff back, not a description of it.",
+  "type": "module",
+  "bin": {
+    "capy-bridge": "src/capy-mcp.mjs"
+  },
+  "main": "src/capy-mcp.mjs",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node test/bridge.test.mjs",
+    "smoke": "node test/live-smoke.mjs",
+    "mock": "node test/mock-capy.mjs"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "capy",
+    "coding-agent",
+    "t3-code",
+    "claude-code",
+    "codex",
+    "delegation"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/10xdev4u-alt/capy-bridge.git"
+  },
+  "dependencies": {}
+}
