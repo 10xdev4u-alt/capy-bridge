@@ -10,6 +10,7 @@ const server = spawn(process.execPath, [BRIDGE], {
     CAPY_API_KEY: "test-key",
     CAPY_API_URL: "http://127.0.0.1:8799/api/v1",
     CAPY_DEVICE_ID: "device_test",
+    CAPY_BRIDGE_STATE: "/tmp/capy-bridge-test-state.json",
   },
   stdio: ["pipe", "pipe", "pipe"],
 });
@@ -93,6 +94,11 @@ const delegated = await rpc("tools/call", { name: "capy_delegate", arguments: { 
 const delObj = JSON.parse(delegated.result.content[0].text);
 note(`delegate -> ${delObj.threadId} status=${delObj.status} reply=${JSON.stringify(delObj.reply)}`);
 if (delObj.status !== "idle") throw new Error("delegate did not return terminal status");
+
+const stopped = await rpc("tools/call", { name: "capy_stop_thread", arguments: { threadId: createdObj.threadId } });
+const stoppedObj = JSON.parse(stopped.result.content[0].text);
+note(`stop_thread -> stopped=${stoppedObj.stopped}`);
+if (stoppedObj.stopped !== true) throw new Error("stop_thread did not stop");
 
 const noKey = spawn(process.execPath, [BRIDGE], { env: { ...process.env, CAPY_API_KEY: "", CAPY_DEVICE_ID: "x", HOME: "/tmp/empty-home-no-key" }, stdio: ["pipe", "pipe", "pipe"] });
 await new Promise((r) => noKey.stderr.once("data", r));

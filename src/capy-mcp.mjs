@@ -6,9 +6,9 @@
 //   CAPY_API_URL   optional, defaults to https://api.capy.ai/api/v1
 
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const API = (process.env.CAPY_API_URL || "https://api.capy.ai/api/v1").replace(/\/+$/, "");
@@ -226,7 +226,40 @@ async function waitFor(threadId, timeoutSeconds) {
 }
 
 // A delegated thread's workspace, by thread id, so its result comes back with evidence.
-const WORKSPACES = new Map();
+// Kept on disk: an agent session can restart between the delegation and the next read, and
+// the API does not expose a thread's workspace, so memory alone loses the evidence for good.
+const STATE_FILE =
+  process.env.CAPY_BRIDGE_STATE || join(homedir(), ".local", "state", "capy-bridge", "threads.json");
+
+function loadWorkspaces() {
+  try {
+    const stored = JSON.parse(readFileSync(STATE_FILE, "utf8"));
+    return new Map(Object.entries(stored).filter(([, dir]) => typeof dir === "string" && dir));
+  } catch {
+    return new Map();
+  }
+}
+
+const WORKSPACES = loadWorkspaces();
+
+const MAX_REMEMBERED = 200;
+
+function rememberWorkspace(threadId, dir) {
+  WORKSPACES.set(threadId, dir);
+  // Thread ids are ULIDs, and the map is written in insertion order, so the oldest entries
+  // are the first ones out. Without this the file grows for the life of the machine.
+  while (WORKSPACES.size > MAX_REMEMBERED) {
+    WORKSPACES.delete(WORKSPACES.keys().next().value);
+  }
+  try {
+    mkdirSync(dirname(STATE_FILE), { recursive: true });
+    writeFileSync(STATE_FILE, `${JSON.stringify(Object.fromEntries(WORKSPACES), null, 2)}\n`, {
+      mode: 0o600,
+    });
+  } catch (err) {
+    log(`could not save workspace state to ${STATE_FILE}: ${err.message}`);
+  }
+}
 
 const workspaceBrief = (dir) =>
   `Work only inside ${dir} on this machine. Create it if it does not exist, and put every file you create or change there.\n\n`;
@@ -360,6 +393,16 @@ const TOOLS = [
     },
   },
   {
+    name: "capy_stop_thread",
+    description:
+      "Interrupt the run in progress on a Capy thread. The thread stays open for later messages; this stops the turn that is running now.",
+    inputSchema: {
+      type: "object",
+      properties: { threadId: { type: "string" } },
+      required: ["threadId"],
+    },
+  },
+  {
     name: "capy_get_thread",
     description: "Read a Capy thread's status, title, and whether it needs you.",
     inputSchema: {
@@ -416,12 +459,12 @@ async function callTool(name, args) {
   switch (name) {
     case "capy_delegate": {
       const created = await api("POST", "/threads", threadBody(args));
-      if (args.workspace) WORKSPACES.set(created.id, args.workspace);
+      if (args.workspace) rememberWorkspace(created.id, args.workspace);
       return waitFor(created.id, args.timeoutSeconds ?? 900);
     }
     case "capy_create_thread": {
       const created = await api("POST", "/threads", threadBody(args));
-      if (args.workspace) WORKSPACES.set(created.id, args.workspace);
+      if (args.workspace) rememberWorkspace(created.id, args.workspace);
       return summary(created);
     }
     case "capy_send_message": {
@@ -431,6 +474,10 @@ async function callTool(name, args) {
         clientKey: crypto.randomUUID(),
       });
       return { threadId: args.threadId, ...receipt };
+    }
+    case "capy_stop_thread": {
+      const receipt = await api("POST", `/threads/${args.threadId}/interrupt`);
+      return { threadId: args.threadId, stopped: true, ...receipt };
     }
     case "capy_wait_thread":
       return waitFor(args.threadId, args.timeoutSeconds ?? 900);

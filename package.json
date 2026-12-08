@@ -16,7 +16,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "test": "node test/bridge.test.mjs",
+    "test": "node test/bridge.test.mjs && node test/state.test.mjs",
     "smoke": "node test/live-smoke.mjs",
     "mock": "node test/mock-capy.mjs"
   },

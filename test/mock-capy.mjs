@@ -29,6 +29,15 @@ const server = createServer((req, res) => {
       polls.set(id, 0);
       return send(200, threads.get(id));
     }
+    const interrupt = url.pathname.match(/^\/api\/v1\/threads\/([^/]+)\/interrupt$/);
+    if (interrupt && req.method === "POST") {
+      const t = threads.get(interrupt[1]);
+      if (!t) return send(404, { error: { code: "capy/ThreadNotFound" } });
+      streamStats.interrupts = (streamStats.interrupts || 0) + 1;
+      t.status = "idle";
+      return send(200, { admitted: true, deduped: false });
+    }
+
     const stream = url.pathname.match(/^\/api\/v1\/threads\/([^/]+)\/stream$/);
     if (stream && req.method === "GET") {
       const t = threads.get(stream[1]);
