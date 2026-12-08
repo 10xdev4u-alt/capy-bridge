@@ -117,8 +117,6 @@ function summary(thread, reply) {
   return out;
 }
 
-// A fresh thread reports idle before it picks up the first message, and a device thread can
-// stay idle while the desktop app runs the turn, so the agent's reply is the real signal.
 // Reads consecutive SSE frames out of a growing buffer, calling `onFrame` for each.
 function makeFrameParser(onFrame) {
   let buffer = "";
@@ -190,11 +188,13 @@ async function streamUntilRun(threadId, deadline) {
     clearTimeout(timer);
     if (finished) return { reply };
     if (Date.now() > deadline) return { reply, timedOut: true };
-    if (reply && attempt === 2) return { reply };
   }
-  return { reply, timedOut: true };
+  // Three drops without a done frame: keep a reply if one arrived, otherwise report the timeout.
+  return reply ? { reply } : { reply: null, timedOut: true };
 }
 
+// A fresh thread reports idle before it picks up the first message, and a device thread can
+// stay idle while the desktop app runs the turn, so the agent's reply is the real signal.
 async function pollUntilReply(threadId, deadline) {
   let thread = await api("GET", `/threads/${threadId}`);
   let reply = null;
