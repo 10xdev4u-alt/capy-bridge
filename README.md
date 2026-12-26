@@ -114,6 +114,9 @@ Measured on one machine: 4.05 s to the reply over SSE against 5.34 s polling eve
 }
 ```
 
+A patch is budgeted at 20,000 characters: whole file sections while they fit, one truncated section
+across the line, and `patchOmitted` naming whatever did not fit.
+
 Apply it yourself with `git apply`, or have the delegating agent do it — the point is that
 nothing is copied between folders on trust.
 
