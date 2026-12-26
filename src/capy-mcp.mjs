@@ -347,7 +347,12 @@ const mediaTypeOf = (name) =>
 async function uploadFiles(paths) {
   const entries = paths.map((path) => {
     const name = basename(path);
-    const stat = statSync(path);
+    let stat;
+    try {
+      stat = statSync(path);
+    } catch {
+      throw new Error(`${path} does not exist.`);
+    }
     if (!stat.isFile()) throw new Error(`${path} is not a file.`);
     if (stat.size === 0) throw new Error(`${path} is empty.`);
     if (stat.size > MAX_FILE_BYTES) throw new Error(`${path} is larger than the 250 MB Capy accepts.`);
