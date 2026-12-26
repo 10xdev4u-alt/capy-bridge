@@ -59,6 +59,13 @@ if (models.default !== "particle/particle-1") throw new Error("default model mis
 const fastOnly = JSON.parse((await rpc("tools/call", { name: "capy_list_models", arguments: { fast: true } })).result.content[0].text);
 if (fastOnly.count !== 1) throw new Error(`fast filter returned ${fastOnly.count}`);
 
+await rpc("tools/call", { name: "capy_list_models", arguments: {} });
+await rpc("tools/call", { name: "capy_list_projects", arguments: {} });
+const cacheState = await (await fetch("http://127.0.0.1:8799/__last")).json();
+note(`cache -> modelCalls=${cacheState.streamStats.modelCalls} projectCalls=${cacheState.streamStats.projectCalls} after 5 lookups`);
+if (cacheState.streamStats.modelCalls !== 1) throw new Error("models were not cached");
+if (cacheState.streamStats.projectCalls !== 1) throw new Error("projects were not cached");
+
 const doctor = JSON.parse((await rpc("tools/call", { name: "capy_doctor", arguments: {} })).result.content[0].text);
 note(`doctor -> ok=${doctor.ok} checks=${doctor.checks.map((c) => `${c.name}:${c.ok}`).join(" ")}`);
 if (!doctor.checks.find((c) => c.name === "api")?.ok) throw new Error("doctor: api check failed");

@@ -328,6 +328,17 @@ function loadWorkspaces() {
 const WORKSPACES = loadWorkspaces();
 
 const MAX_PARALLEL = 8;
+const CACHED = new Map();
+
+// Project and model catalogs rarely change within one agent session; a session that asks
+// twice should not pay two round trips. CAPY_BRIDGE_NO_CACHE=1 turns it off.
+async function cached(key, load) {
+  if (process.env.CAPY_BRIDGE_NO_CACHE === "1") return load();
+  if (CACHED.has(key)) return CACHED.get(key);
+  const value = await load();
+  CACHED.set(key, value);
+  return value;
+}
 const MAX_FILE_BYTES = 262144000;
 
 const MEDIA_TYPES = {
@@ -780,7 +791,7 @@ async function callTool(name, args) {
       };
     }
     case "capy_list_models": {
-      const list = await api("GET", "/models");
+      const list = await cached("models", () => api("GET", "/models"));
       let items = list.items || [];
       if (args.fast) items = items.filter((m) => m.fast);
       return {
@@ -838,7 +849,7 @@ async function callTool(name, args) {
       return { ok: checks.every((c) => c.ok || c.advisory), checks };
     }
     case "capy_list_projects": {
-      const list = await api("GET", "/projects");
+      const list = await cached("projects", () => api("GET", "/projects"));
       return {
         projects: (list.items || list.projects || []).map((p) => ({
           id: p.id,
