@@ -52,6 +52,16 @@ note(`initialize -> ${JSON.stringify(init.result.serverInfo)} proto=${init.resul
 const list = await rpc("tools/list", {});
 note(`tools/list -> ${list.result.tools.map((t) => t.name).join(", ")}`);
 
+const models = JSON.parse((await rpc("tools/call", { name: "capy_list_models", arguments: {} })).result.content[0].text);
+note(`list_models -> default=${models.default} count=${models.count} fast=${models.models[0].fast}`);
+if (models.default !== "particle/particle-1") throw new Error("default model missing");
+const fastOnly = JSON.parse((await rpc("tools/call", { name: "capy_list_models", arguments: { fast: true } })).result.content[0].text);
+if (fastOnly.count !== 1) throw new Error(`fast filter returned ${fastOnly.count}`);
+
+const doctor = JSON.parse((await rpc("tools/call", { name: "capy_doctor", arguments: {} })).result.content[0].text);
+note(`doctor -> ok=${doctor.ok} checks=${doctor.checks.map((c) => `${c.name}:${c.ok}`).join(" ")}`);
+if (!doctor.checks.find((c) => c.name === "api")?.ok) throw new Error("doctor: api check failed");
+
 const projects = await rpc("tools/call", { name: "capy_list_projects", arguments: {} });
 note(`list_projects -> ${projects.result.content[0].text.replace(/\s+/g, " ")}`);
 

@@ -18,6 +18,15 @@ const server = createServer((req, res) => {
     if (req.method === "GET" && url.pathname === "/__last") return send(200, { lastCreate, streamStats });
     if (req.headers.authorization !== "Bearer test-key") return send(401, { error: { code: "capy/Unauthorized" } });
 
+    if (req.method === "GET" && url.pathname === "/api/v1/models") {
+      return send(200, {
+        default: { modelId: "particle/particle-1", source: "org", skipped: [] },
+        items: [
+          { id: "particle/particle-1", name: "Particle-1", billing: "Capy API", route: "capy", reasoningModes: ["high"], fast: true, pro: false },
+          { id: "acme/heavy", name: "Heavy", billing: "Capy API", route: "capy", reasoningModes: ["high", "max"], fast: false, pro: true },
+        ],
+      });
+    }
     if (req.method === "GET" && url.pathname === "/api/v1/projects") {
       return send(200, { items: [{ id: "proj_1", name: "newgenGitHb", code: "NGG", repositories: [{ fullName: "acme/app" }] }] });
     }

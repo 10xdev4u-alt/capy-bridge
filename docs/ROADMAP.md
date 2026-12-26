@@ -56,10 +56,10 @@ Every number below came from running the thing, not from the docs.
 
 | # | Change | Why |
 | - | - | - |
-| 5 | `capy_list_models` | pick a free or fast model instead of inheriting the default |
+| 5 | ✅ `capy_list_models` (issue #7) | pick a free or fast model instead of inheriting the default |
 | 6 | Attachments: `POST /files`, presigned upload, then attach on create | hand Capy a screenshot or log without pasting text |
 | 7 | `capy_subagents` (`GET /threads/{id}/subagents`) | see a fan-out subagent's status instead of a single opaque reply |
-| 8 | `capy_doctor` preflight | check key, device, linked folder and project before a task fails mid-run |
+| 8 | ✅ `capy_doctor` preflight (issue #7) | check key, device, linked folder and project before a task fails mid-run |
 | 9 | `capy_delegate_many` | 3 parallel briefs in 5.4 s wall, measured; today the agent must call three times serially |
 
 ### P2 — performance polish
