@@ -48,6 +48,20 @@ function readDeviceId() {
   return "";
 }
 
+function readLinkedFolders() {
+  for (const file of [
+    join(homedir(), ".capy", "device", "workspaces.json"),
+    join(homedir(), ".capy", "dock", "status.json"),
+  ]) {
+    try {
+      const stored = JSON.parse(readFileSync(file, "utf8"));
+      const folders = (stored.folders || []).map((f) => f.root).filter(Boolean);
+      if (folders.length) return folders;
+    } catch {}
+  }
+  return [];
+}
+
 const DEVICE_ID = readDeviceId();
 const DEVICE_ROOT = (process.env.CAPY_DEVICE_ROOT || "").trim();
 const VERSION = "0.1.0";
@@ -485,6 +499,23 @@ const TOOLS = [
     },
   },
   {
+    name: "capy_list_models",
+    description:
+      "List the models this Capy account can run, with fast/pro flags and reasoning modes. Prices are not in the API; the docs page has them.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        fast: { type: "boolean", description: "Only models flagged fast." },
+      },
+    },
+  },
+  {
+    name: "capy_doctor",
+    description:
+      "Preflight before delegating: checks the key, API reachability, paired device, linked folders and where thread state is kept. Each failing check carries a fix.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
     name: "capy_list_projects",
     description: "List Capy projects with their ids, so you can pick a projectId for delegation.",
     inputSchema: { type: "object", properties: {} },
@@ -550,6 +581,64 @@ async function callTool(name, args) {
         threadId: args.threadId,
         messages: (page.items || []).map((m) => ({ source: m.source, createdAt: m.createdAt, text: m.text })),
       };
+    }
+    case "capy_list_models": {
+      const list = await api("GET", "/models");
+      let items = list.items || [];
+      if (args.fast) items = items.filter((m) => m.fast);
+      return {
+        default: list.default?.modelId ?? null,
+        count: items.length,
+        models: items.map((m) => ({
+          id: m.id,
+          name: m.name,
+          fast: Boolean(m.fast),
+          pro: Boolean(m.pro),
+          reasoning: m.reasoningModes,
+        })),
+      };
+    }
+    case "capy_doctor": {
+      const checks = [];
+      const hasKey = Boolean(KEY);
+      checks.push({
+        name: "api_key",
+        ok: hasKey,
+        detail: hasKey ? "found in CAPY_API_KEY or the key file" : "no key found",
+        ...(hasKey ? {} : { fix: nextActionFor(new CapyError("no key", { code: "capy/Unauthorized" })) }),
+      });
+      if (hasKey) {
+        try {
+          const projects = await api("GET", "/projects");
+          checks.push({
+            name: "api",
+            ok: true,
+            detail: `reachable, ${(projects.items || []).length} project(s) visible to this key`,
+          });
+        } catch (err) {
+          checks.push({ name: "api", ok: false, detail: err.message, fix: nextActionFor(err) });
+        }
+      }
+      checks.push({
+        name: "device",
+        ok: Boolean(DEVICE_ID),
+        detail: DEVICE_ID || "no paired device id found",
+        ...(DEVICE_ID ? {} : { fix: { kind: "fix_setting", setting: "CAPY_DEVICE_ID" } }),
+      });
+      const folders = readLinkedFolders();
+      // Advisory: a device thread works in a folder Capy creates, so an unlinked folder only
+      // matters when a brief wants a specific existing one.
+      checks.push({
+        name: "linked_folders",
+        advisory: true,
+        ok: folders.length > 0,
+        detail: folders.length ? folders.join(", ") : "no folder linked to this device",
+        ...(folders.length
+          ? {}
+          : { fix: { kind: "ask_human", say: "Link a folder to this computer in the Capy desktop app." } }),
+      });
+      checks.push({ name: "state_file", ok: true, detail: STATE_FILE });
+      return { ok: checks.every((c) => c.ok || c.advisory), checks };
     }
     case "capy_list_projects": {
       const list = await api("GET", "/projects");

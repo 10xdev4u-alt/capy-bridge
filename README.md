@@ -65,6 +65,8 @@ Found in your agents**, so adding it once there covers all three.
 | `capy_stop_thread` | Interrupt the run in progress; the thread stays open |
 | `capy_get_thread` | Status, title, whether it needs a person, and any question it is asking |
 | `capy_thread_transcript` | Recent messages |
+| `capy_list_models` | Models this account can run, with `fast`/`pro` flags and reasoning modes (`fast: true` filters) |
+| `capy_doctor` | Preflight: key, API reachability, paired device, linked folders, state file — each failing check carries a fix |
 | `capy_list_projects` | Project ids, for choosing where a thread runs |
 
 ## Where threads run
