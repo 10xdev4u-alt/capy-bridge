@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 const threads = new Map();
 let polls = new Map();
 let lastCreate = null;
-const streamStats = { requests: 0, drops: 0, resumes: 0, uploads: [], statusPolls: 0 };
+const streamStats = { requests: 0, drops: 0, resumes: 0, uploads: [], statusPolls: 0, modelCalls: 0, projectCalls: 0 };
 let streamsDisabled = false;
 
 const server = createServer((req, res) => {
@@ -39,6 +39,7 @@ const server = createServer((req, res) => {
       });
     }
     if (req.method === "GET" && url.pathname === "/api/v1/models") {
+      streamStats.modelCalls++;
       return send(200, {
         default: { modelId: "particle/particle-1", source: "org", skipped: [] },
         items: [
@@ -48,6 +49,7 @@ const server = createServer((req, res) => {
       });
     }
     if (req.method === "GET" && url.pathname === "/api/v1/projects") {
+      streamStats.projectCalls++;
       return send(200, { items: [{ id: "proj_1", name: "newgenGitHb", code: "NGG", repositories: [{ fullName: "acme/app" }] }] });
     }
     if (req.method === "POST" && url.pathname === "/api/v1/threads") {
