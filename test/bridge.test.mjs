@@ -97,6 +97,31 @@ note(`stream stats -> ${JSON.stringify(streamed.streamStats)}`);
 if (streamed.streamStats.requests < 1) throw new Error("wait did not use the stream");
 if (streamed.streamStats.resumes < 1) throw new Error("stream did not resume with Last-Event-ID");
 
+await mkdir("/tmp/capy-upload-fixture", { recursive: true });
+await writeFile("/tmp/capy-upload-fixture/log.txt", "error: the thing broke\n");
+const sentWithFile = JSON.parse(
+  (
+    await rpc("tools/call", {
+      name: "capy_send_message",
+      arguments: { threadId: createdObj.threadId, text: "see the log", files: ["/tmp/capy-upload-fixture/log.txt"] },
+    })
+  ).result.content[0].text,
+);
+note(`send_message with file -> files=${JSON.stringify(sentWithFile.files)}`);
+if (sentWithFile.files?.[0]?.fileId !== "file_1") throw new Error("file was not uploaded");
+const uploadState = await (await fetch("http://127.0.0.1:8799/__last")).json();
+note(`upload -> ${JSON.stringify(uploadState.streamStats.uploads[0])} messageFiles=${JSON.stringify(uploadState.streamStats.lastMessageFiles)}`);
+const expectedBytes = Buffer.byteLength("error: the thing broke\n");
+if (uploadState.streamStats.uploads[0]?.bytes !== expectedBytes) throw new Error("uploaded bytes mismatch");
+if (uploadState.streamStats.lastMessageFiles?.[0]?.name !== "log.txt") throw new Error("message did not reference the file");
+
+const missingFile = await rpc("tools/call", {
+  name: "capy_send_message",
+  arguments: { threadId: createdObj.threadId, text: "x", files: ["/tmp/capy-upload-fixture/nope.txt"] },
+});
+if (!missingFile.result.isError) throw new Error("a missing file should error");
+note(`missing file -> ${JSON.parse(missingFile.result.content[0].text).error.code}`);
+
 const sent = await rpc("tools/call", { name: "capy_send_message", arguments: { threadId: createdObj.threadId, text: "now open the PR" } });
 note(`send_message -> ${JSON.stringify(JSON.parse(sent.result.content[0].text))}`);
 

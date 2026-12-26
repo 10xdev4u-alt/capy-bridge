@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 const threads = new Map();
 let polls = new Map();
 let lastCreate = null;
-const streamStats = { requests: 0, drops: 0, resumes: 0 };
+const streamStats = { requests: 0, drops: 0, resumes: 0, uploads: [] };
 
 const server = createServer((req, res) => {
   let body = "";
@@ -16,8 +16,23 @@ const server = createServer((req, res) => {
       res.end(JSON.stringify(obj));
     };
     if (req.method === "GET" && url.pathname === "/__last") return send(200, { lastCreate, streamStats });
+    // The presigned PUT carries no Authorization header, matching the real upload flow.
+    if (req.method === "PUT" && url.pathname.startsWith("/upload/")) {
+      streamStats.uploads.push({ fileId: url.pathname.slice("/upload/".length), bytes: Buffer.byteLength(body), contentType: req.headers["content-type"] });
+      return send(200, {});
+    }
     if (req.headers.authorization !== "Bearer test-key") return send(401, { error: { code: "capy/Unauthorized" } });
 
+    if (req.method === "POST" && url.pathname === "/api/v1/files") {
+      const asked = JSON.parse(body).files || [];
+      return send(200, {
+        targets: asked.map((f, i) => ({
+          fileId: `file_${i + 1}`,
+          url: `http://127.0.0.1:${server.address().port}/upload/file_${i + 1}`,
+          expiresAt: "2026-12-26T23:59:59Z",
+        })),
+      });
+    }
     if (req.method === "GET" && url.pathname === "/api/v1/models") {
       return send(200, {
         default: { modelId: "particle/particle-1", source: "org", skipped: [] },
@@ -106,6 +121,8 @@ const server = createServer((req, res) => {
       if (m[2] === "/message" && req.method === "POST") {
         polls.set(id, 0);
         t.status = "working";
+        const sent = JSON.parse(body);
+        streamStats.lastMessageFiles = sent.files || [];
         return send(200, { messageId: "m3", admitted: true, deduped: false });
       }
     }
