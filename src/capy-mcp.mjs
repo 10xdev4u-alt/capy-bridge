@@ -611,11 +611,13 @@ async function callTool(name, args) {
       const tasks = args.tasks || [];
       if (!Array.isArray(tasks) || tasks.length === 0) throw new Error("tasks must be a non-empty array.");
       if (tasks.length > MAX_PARALLEL) throw new Error(`At most ${MAX_PARALLEL} tasks per call; split the rest.`);
+      // Build every body first: a bad task should fail the call before any thread exists.
+      const bodies = tasks.map((task) => threadBody(task));
       const started = Date.now();
       const created = await Promise.all(
-        tasks.map(async (task) => {
-          const thread = await api("POST", "/threads", threadBody(task));
-          if (task.workspace) rememberWorkspace(thread.id, task.workspace);
+        bodies.map(async (body, i) => {
+          const thread = await api("POST", "/threads", body);
+          if (tasks[i].workspace) rememberWorkspace(thread.id, tasks[i].workspace);
           return thread;
         }),
       );
