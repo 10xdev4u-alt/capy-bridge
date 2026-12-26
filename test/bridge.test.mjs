@@ -1,5 +1,6 @@
 // Drives the bridge over stdio exactly as an MCP client would.
 import { spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
@@ -85,6 +86,34 @@ const withWs = await rpc("tools/call", {
 const wsObj = JSON.parse(withWs.result.content[0].text);
 note(`workspace report -> present=${wsObj.workspace?.present} files=${wsObj.workspace?.files?.length}`);
 if (wsObj.workspace?.files?.length !== 1) throw new Error("workspace report missing files");
+
+// A repo with a change larger than the patch budget, to prove the diff is bounded by file.
+const bigRepo = "/tmp/capy-big-diff-fixture";
+execFileSync("rm", ["-rf", bigRepo]);
+await mkdir(bigRepo, { recursive: true });
+const gitIn = (args) => execFileSync("git", ["-C", bigRepo, ...args], { encoding: "utf8" });
+gitIn(["init", "-q"]);
+gitIn(["config", "user.email", "t@t"]);
+gitIn(["config", "user.name", "t"]);
+await writeFile(`${bigRepo}/huge.txt`, "line\n".repeat(6000));
+await writeFile(`${bigRepo}/small.txt`, "before\n");
+gitIn(["add", "-A"]);
+gitIn(["commit", "-qm", "base"]);
+await writeFile(`${bigRepo}/huge.txt`, "changed line\n".repeat(6000));
+await writeFile(`${bigRepo}/small.txt`, "after\n");
+
+const bigReport = JSON.parse(
+  (
+    await rpc("tools/call", {
+      name: "capy_create_thread",
+      arguments: { message: "x", projectId: "proj_1", workspace: bigRepo },
+    })
+  ).result.content[0].text,
+).workspace;
+note(`big diff -> patch=${bigReport.patch.length} chars omitted=${JSON.stringify(bigReport.patchOmitted)} stat=${bigReport.diffStat}`);
+if (bigReport.patch.length > 20500) throw new Error("patch was not bounded");
+if (!bigReport.patch.includes("[truncated")) throw new Error("truncated section missing");
+if (!bigReport.diffStat.includes("2 file(s) changed")) throw new Error(`diffstat wrong: ${bigReport.diffStat}`);
 
 const waited = await rpc("tools/call", { name: "capy_wait_thread", arguments: { threadId: createdObj.threadId, timeoutSeconds: 60 } });
 const waitedObj = JSON.parse(waited.result.content[0].text);

@@ -5,11 +5,14 @@
 //   CAPY_API_KEY   required, minted in Capy under Settings -> API
 //   CAPY_API_URL   optional, defaults to https://api.capy.ai/api/v1
 
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+const run = promisify(execFile);
 
 const API = (process.env.CAPY_API_URL || "https://api.capy.ai/api/v1").replace(/\/+$/, "");
 
@@ -178,7 +181,7 @@ async function lastAssistant(threadId) {
   return null;
 }
 
-function summary(thread, reply) {
+async function summary(thread, reply) {
   const out = {
     threadId: thread.id,
     status: thread.status,
@@ -188,7 +191,7 @@ function summary(thread, reply) {
     url: `https://capy.ai/t/${thread.id}`,
   };
   if (reply) out.reply = reply.text;
-  if (WORKSPACES.has(thread.id)) out.workspace = workspaceReport(WORKSPACES.get(thread.id));
+  if (WORKSPACES.has(thread.id)) out.workspace = await workspaceReport(WORKSPACES.get(thread.id));
   return out;
 }
 
@@ -276,9 +279,9 @@ async function pollUntilReply(threadId, deadline) {
   for (;;) {
     if (TERMINAL.has(thread.status) || thread.ask?.text) {
       reply = await lastAssistant(threadId);
-      if (reply || thread.ask?.text) return summary(thread, reply);
+      if (reply || thread.ask?.text) return await summary(thread, reply);
     }
-    if (Date.now() > deadline) return { ...summary(thread, reply), timedOut: true };
+    if (Date.now() > deadline) return { ...(await summary(thread, reply)), timedOut: true };
     await sleep(1500);
     thread = await api("GET", `/threads/${threadId}`);
   }
@@ -289,12 +292,12 @@ async function waitFor(threadId, timeoutSeconds) {
   const streamed = await streamUntilRun(threadId, deadline);
   if (streamed?.reply) {
     const thread = await api("GET", `/threads/${threadId}`);
-    const out = summary(thread, { text: streamed.reply });
+    const out = await summary(thread, { text: streamed.reply });
     return streamed.timedOut ? { ...out, timedOut: true } : out;
   }
   if (streamed?.timedOut) {
     const thread = await api("GET", `/threads/${threadId}`);
-    return { ...summary(thread, streamed.reply ? { text: streamed.reply } : null), timedOut: true };
+    return { ...(await summary(thread, streamed.reply ? { text: streamed.reply } : null)), timedOut: true };
   }
   // Streaming unavailable (a non-200 answer): fall back to status polling.
   return pollUntilReply(threadId, deadline);
@@ -425,33 +428,79 @@ function listFiles(dir, limit = 60) {
 }
 
 // What the agent left behind, so the caller checks work instead of trusting the reply.
-function workspaceReport(dir) {
+const PATCH_BUDGET = 20000;
+
+function diffStatOf(patch) {
+  let files = 0;
+  let additions = 0;
+  let deletions = 0;
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("diff --git ")) files++;
+    else if (line.startsWith("+++ ") || line.startsWith("--- ")) continue;
+    else if (line.startsWith("+")) additions++;
+    else if (line.startsWith("-")) deletions++;
+  }
+  return { files, additions, deletions, text: `${files} file(s) changed, ${additions} insertion(s)(+), ${deletions} deletion(s)(-)` };
+}
+
+// Whole file sections while they fit, one truncated section across the line, and the names of
+// whatever did not fit — so a large diff never eats a caller's context and never hides a file.
+function budgetedPatch(patch) {
+  if (patch.length <= PATCH_BUDGET) return { patch, omitted: [] };
+  const sections = patch.split(/(?=^diff --git )/m).filter(Boolean);
+  const kept = [];
+  const omitted = [];
+  let used = 0;
+  for (const section of sections) {
+    // Prefixes vary: diff.mnemonicPrefix turns a/ and b/ into c/ and w/.
+    const name = /^diff --git \S+ (?:.*\/)?(\S+)\s*$/m.exec(section)?.[1] ?? "unknown";
+    if (used + section.length <= PATCH_BUDGET) {
+      kept.push(section);
+      used += section.length;
+    } else if (kept.length === 0) {
+      kept.push(`${section.slice(0, PATCH_BUDGET)}\n[truncated: this file's diff is longer than ${PATCH_BUDGET} characters]\n`);
+      omitted.push(name);
+    } else {
+      omitted.push(name);
+    }
+  }
+  return { patch: kept.join(""), omitted };
+}
+
+async function git(dir, ...args) {
+  const { stdout } = await run("git", ["-C", dir, ...args], {
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  return stdout;
+}
+
+async function workspaceReport(dir) {
   if (!dir) return undefined;
   try {
     if (!statSync(dir).isDirectory()) return undefined;
   } catch {
     return { path: dir, present: false };
   }
-  const git = (...args) =>
-    execFileSync("git", ["-C", dir, ...args], {
-      encoding: "utf8",
-      maxBuffer: 32 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-  let isRepo = true;
   try {
-    git("rev-parse", "--is-inside-work-tree");
+    await git(dir, "rev-parse", "--is-inside-work-tree");
   } catch {
-    isRepo = false;
+    return { path: dir, present: true, git: false, files: listFiles(dir) };
   }
-  if (!isRepo) return { path: dir, present: true, git: false, files: listFiles(dir) };
   const report = { path: dir, present: true, git: true };
   try {
-    report.branch = git("rev-parse", "--abbrev-ref", "HEAD").trim();
-    report.status = git("status", "--porcelain").trim() || "clean";
-    report.diffStat = git("diff", "HEAD", "--stat").trim() || "";
-    const patch = git("diff", "HEAD");
-    report.patch = patch.length > 20000 ? `${patch.slice(0, 20000)}\n[truncated]` : patch;
+    const [branch, status, patch] = await Promise.all([
+      git(dir, "rev-parse", "--abbrev-ref", "HEAD"),
+      git(dir, "status", "--porcelain"),
+      git(dir, "diff", "HEAD"),
+    ]);
+    report.branch = branch.trim();
+    report.status = status.trim() || "clean";
+    const stat = diffStatOf(patch);
+    report.diffStat = stat.text;
+    const bounded = budgetedPatch(patch);
+    report.patch = bounded.patch;
+    if (bounded.omitted.length) report.patchOmitted = bounded.omitted;
   } catch {
     report.empty = true;
   }
@@ -659,7 +708,7 @@ async function callTool(name, args) {
     case "capy_create_thread": {
       const created = await api("POST", "/threads", threadBody(args));
       if (args.workspace) rememberWorkspace(created.id, args.workspace);
-      return summary(created);
+      return await summary(created);
     }
     case "capy_send_message": {
       const files = args.files?.length ? await uploadFiles(args.files) : undefined;
@@ -716,7 +765,7 @@ async function callTool(name, args) {
     case "capy_wait_thread":
       return waitFor(args.threadId, args.timeoutSeconds ?? 900);
     case "capy_get_thread":
-      return summary(await api("GET", `/threads/${args.threadId}`));
+      return await summary(await api("GET", `/threads/${args.threadId}`));
     case "capy_thread_transcript": {
       const page = await api("GET", `/threads/${args.threadId}/messages?limit=${Math.min(args.limit ?? 20, 200)}`);
       return {

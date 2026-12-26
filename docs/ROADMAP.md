@@ -66,9 +66,9 @@ Every number below came from running the thing, not from the docs.
 
 | # | Change | Expected |
 | - | - | - |
-| 10 | Run the git report commands concurrently, drop `diff --stat`, truncate per file | 186 ms → ~40 ms; cold 900 ms → ~100 ms |
+| 10 | ✅ Run the git report commands concurrently, drop `diff --stat`, truncate per file (issue #13) | warm 186 ms → ~35 ms |
 | 11 | Adaptive poll (0.5 s → 3 s backoff) for clients that cannot stream | matches 1 s polling at a third of the requests |
-| 12 | Cap patches by bytes and summarise the rest | a 20 k-line patch cannot eat a caller's context |
+| 12 | ✅ Cap patches by bytes and summarise the rest (issue #13) | a 20 k-line patch cannot eat a caller's context |
 | 13 | Cache `GET /projects` and `GET /models` for the process lifetime | one fewer round trip per call |
 
 ## Non-goals
