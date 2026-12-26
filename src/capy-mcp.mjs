@@ -488,22 +488,21 @@ async function workspaceReport(dir) {
     return { path: dir, present: true, git: false, files: listFiles(dir) };
   }
   const report = { path: dir, present: true, git: true };
-  try {
-    const [branch, status, patch] = await Promise.all([
-      git(dir, "rev-parse", "--abbrev-ref", "HEAD"),
-      git(dir, "status", "--porcelain"),
-      git(dir, "diff", "HEAD"),
-    ]);
-    report.branch = branch.trim();
-    report.status = status.trim() || "clean";
-    const stat = diffStatOf(patch);
-    report.diffStat = stat.text;
-    const bounded = budgetedPatch(patch);
-    report.patch = bounded.patch;
-    if (bounded.omitted.length) report.patchOmitted = bounded.omitted;
-  } catch {
-    report.empty = true;
-  }
+  // Each command fails on its own: a repository with no commits has no HEAD to diff against,
+  // but its status is still worth reporting.
+  const [branch, status, patch] = await Promise.all([
+    git(dir, "rev-parse", "--abbrev-ref", "HEAD").catch(() => ""),
+    git(dir, "status", "--porcelain").catch(() => ""),
+    git(dir, "diff", "HEAD").catch(() => git(dir, "diff", "--cached").catch(() => "")),
+  ]);
+  if (!branch && !status && !patch) return { ...report, empty: true };
+  report.branch = branch.trim() || undefined;
+  report.status = status.trim() || "clean";
+  const stat = diffStatOf(patch);
+  report.diffStat = stat.text;
+  const bounded = budgetedPatch(patch);
+  report.patch = bounded.patch;
+  if (bounded.omitted.length) report.patchOmitted = bounded.omitted;
   return report;
 }
 
