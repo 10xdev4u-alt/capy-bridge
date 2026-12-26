@@ -273,16 +273,23 @@ async function streamUntilRun(threadId, deadline) {
 
 // A fresh thread reports idle before it picks up the first message, and a device thread can
 // stay idle while the desktop app runs the turn, so the agent's reply is the real signal.
+const POLL_START_MS = 500;
+const POLL_MAX_MS = 3000;
+
 async function pollUntilReply(threadId, deadline) {
   let thread = await api("GET", `/threads/${threadId}`);
   let reply = null;
+  let tick = POLL_START_MS;
   for (;;) {
     if (TERMINAL.has(thread.status) || thread.ask?.text) {
       reply = await lastAssistant(threadId);
       if (reply || thread.ask?.text) return await summary(thread, reply);
     }
     if (Date.now() > deadline) return { ...(await summary(thread, reply)), timedOut: true };
-    await sleep(1500);
+    // A run that ends quickly is caught at half a second; a long one costs no more than
+    // the old flat tick once the interval has doubled up to the cap.
+    await sleep(Math.min(tick, Math.max(0, deadline - Date.now())));
+    tick = Math.min(tick * 2, POLL_MAX_MS);
     thread = await api("GET", `/threads/${threadId}`);
   }
 }

@@ -151,6 +151,26 @@ const missingFile = await rpc("tools/call", {
 if (!missingFile.result.isError) throw new Error("a missing file should error");
 note(`missing file -> ${JSON.parse(missingFile.result.content[0].text).error.code}`);
 
+// Fallback path: with the stream answering 503, the same wait must still return the reply.
+await fetch("http://127.0.0.1:8799/__config", { method: "POST", body: JSON.stringify({ disableStreams: true }) });
+const offlineStream = JSON.parse(
+  (await rpc("tools/call", { name: "capy_create_thread", arguments: { message: "fallback" } })).result.content[0].text,
+);
+const fallbackStart = Date.now();
+const fallback = JSON.parse(
+  (
+    await rpc("tools/call", {
+      name: "capy_wait_thread",
+      arguments: { threadId: offlineStream.threadId, timeoutSeconds: 30 },
+    })
+  ).result.content[0].text,
+);
+const fallbackState = await (await fetch("http://127.0.0.1:8799/__last")).json();
+note(`stream 503 fallback -> reply=${JSON.stringify(fallback.reply)} in ${Date.now() - fallbackStart}ms, status polls=${fallbackState.streamStats.statusPolls}`);
+if (!fallback.reply?.includes("acme/app#42")) throw new Error("fallback poll did not return the reply");
+if (fallbackState.streamStats.statusPolls < 1) throw new Error("fallback never polled status");
+await fetch("http://127.0.0.1:8799/__config", { method: "POST", body: JSON.stringify({ disableStreams: false }) });
+
 const sent = await rpc("tools/call", { name: "capy_send_message", arguments: { threadId: createdObj.threadId, text: "now open the PR" } });
 note(`send_message -> ${JSON.stringify(JSON.parse(sent.result.content[0].text))}`);
 
