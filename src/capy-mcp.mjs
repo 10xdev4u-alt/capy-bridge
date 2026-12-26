@@ -626,8 +626,11 @@ async function callTool(name, args) {
         ...(DEVICE_ID ? {} : { fix: { kind: "fix_setting", setting: "CAPY_DEVICE_ID" } }),
       });
       const folders = readLinkedFolders();
+      // Advisory: a device thread works in a folder Capy creates, so an unlinked folder only
+      // matters when a brief wants a specific existing one.
       checks.push({
         name: "linked_folders",
+        advisory: true,
         ok: folders.length > 0,
         detail: folders.length ? folders.join(", ") : "no folder linked to this device",
         ...(folders.length
@@ -635,7 +638,7 @@ async function callTool(name, args) {
           : { fix: { kind: "ask_human", say: "Link a folder to this computer in the Capy desktop app." } }),
       });
       checks.push({ name: "state_file", ok: true, detail: STATE_FILE });
-      return { ok: checks.every((c) => c.ok), checks };
+      return { ok: checks.every((c) => c.ok || c.advisory), checks };
     }
     case "capy_list_projects": {
       const list = await api("GET", "/projects");
