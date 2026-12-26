@@ -38,6 +38,18 @@ const server = createServer((req, res) => {
       polls.set(id, 0);
       return send(200, threads.get(id));
     }
+    const subs = url.pathname.match(/^\/api\/v1\/threads\/([^/]+)\/subagents$/);
+    if (subs && req.method === "GET") {
+      const t = threads.get(subs[1]);
+      if (!t) return send(404, { error: { code: "capy/ThreadNotFound" } });
+      return send(200, {
+        items: [
+          { id: "sub_1", threadId: t.id, parentId: t.id, subagentPath: "1", title: "read the parser", status: "working", archived: false },
+        ],
+        cursor: null,
+      });
+    }
+
     const interrupt = url.pathname.match(/^\/api\/v1\/threads\/([^/]+)\/interrupt$/);
     if (interrupt && req.method === "POST") {
       const t = threads.get(interrupt[1]);

@@ -105,6 +105,23 @@ const delObj = JSON.parse(delegated.result.content[0].text);
 note(`delegate -> ${delObj.threadId} status=${delObj.status} reply=${JSON.stringify(delObj.reply)}`);
 if (delObj.status !== "idle") throw new Error("delegate did not return terminal status");
 
+const many = JSON.parse(
+  (
+    await rpc("tools/call", {
+      name: "capy_delegate_many",
+      arguments: { tasks: [{ message: "one" }, { message: "two" }], timeoutSeconds: 60 },
+    })
+  ).result.content[0].text,
+);
+note(`delegate_many -> count=${many.count} wallMs=${many.wallMs} replies=${many.results.map((r) => r.reply?.slice(0, 4)).join(",")}`);
+if (many.count !== 2 || many.results.some((r) => !r.reply)) throw new Error("delegate_many did not return both replies");
+
+const subagents = JSON.parse(
+  (await rpc("tools/call", { name: "capy_subagents", arguments: { threadId: createdObj.threadId } })).result.content[0].text,
+);
+note(`subagents -> ${subagents.subagents.length} (${subagents.subagents[0]?.path} ${subagents.subagents[0]?.status})`);
+if (subagents.subagents.length !== 1) throw new Error("subagents not listed");
+
 const stopped = await rpc("tools/call", { name: "capy_stop_thread", arguments: { threadId: createdObj.threadId } });
 const stoppedObj = JSON.parse(stopped.result.content[0].text);
 note(`stop_thread -> stopped=${stoppedObj.stopped}`);
