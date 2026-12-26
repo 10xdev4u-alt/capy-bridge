@@ -62,6 +62,8 @@ Found in your agents**, so adding it once there covers all three.
 | `capy_create_thread` | Start a thread and return at once, for work that runs in the background |
 | `capy_wait_thread` | Block until a thread stops working and return its latest reply |
 | `capy_send_message` | Follow-up message: `queue`, `steer`, or `interrupt` |
+| `capy_delegate_many` | Hand several independent tasks over at once; threads run and are awaited in parallel (max 8) |
+| `capy_subagents` | List the subagents a Capy thread spawned, with paths and status |
 | `capy_stop_thread` | Interrupt the run in progress; the thread stays open |
 | `capy_get_thread` | Status, title, whether it needs a person, and any question it is asking |
 | `capy_thread_transcript` | Recent messages |

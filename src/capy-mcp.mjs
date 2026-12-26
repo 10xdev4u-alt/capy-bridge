@@ -317,6 +317,7 @@ function loadWorkspaces() {
 
 const WORKSPACES = loadWorkspaces();
 
+const MAX_PARALLEL = 8;
 const MAX_REMEMBERED = 200;
 
 function rememberWorkspace(threadId, dir) {
@@ -468,6 +469,45 @@ const TOOLS = [
     },
   },
   {
+    name: "capy_delegate_many",
+    description:
+      "Hand several independent tasks to Capy at once and wait for all of them. Threads are created and followed in parallel, so three briefs finish in about the time of one. Each task carries the same fields as capy_delegate: message, optional workspace, title, model, runOn, deviceRoot, deviceId, timeoutSeconds.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tasks: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_PARALLEL,
+          items: {
+            type: "object",
+            properties: {
+              message: { type: "string" },
+              workspace: { type: "string" },
+              title: { type: "string" },
+              model: { type: "string" },
+              runOn: { type: "string", enum: ["device", "cloud"] },
+              deviceRoot: { type: "string" },
+              timeoutSeconds: { type: "integer" },
+            },
+            required: ["message"],
+          },
+        },
+        timeoutSeconds: { type: "integer", description: "Default 900 for every task." },
+      },
+      required: ["tasks"],
+    },
+  },
+  {
+    name: "capy_subagents",
+    description: "List the subagents a Capy thread spawned, with their paths and status.",
+    inputSchema: {
+      type: "object",
+      properties: { threadId: { type: "string" } },
+      required: ["threadId"],
+    },
+  },
+  {
     name: "capy_stop_thread",
     description:
       "Interrupt the run in progress on a Capy thread. The thread stays open for later messages; this stops the turn that is running now.",
@@ -566,6 +606,42 @@ async function callTool(name, args) {
         clientKey: crypto.randomUUID(),
       });
       return { threadId: args.threadId, ...receipt };
+    }
+    case "capy_delegate_many": {
+      const tasks = args.tasks || [];
+      if (!Array.isArray(tasks) || tasks.length === 0) throw new Error("tasks must be a non-empty array.");
+      if (tasks.length > MAX_PARALLEL) throw new Error(`At most ${MAX_PARALLEL} tasks per call; split the rest.`);
+      const started = Date.now();
+      const created = await Promise.all(
+        tasks.map(async (task) => {
+          const thread = await api("POST", "/threads", threadBody(task));
+          if (task.workspace) rememberWorkspace(thread.id, task.workspace);
+          return thread;
+        }),
+      );
+      const results = await Promise.all(
+        created.map((thread, i) =>
+          waitFor(thread.id, tasks[i].timeoutSeconds ?? args.timeoutSeconds ?? 900).catch((err) => ({
+            threadId: thread.id,
+            status: "failed",
+            error: err.message,
+          })),
+        ),
+      );
+      return { wallMs: Date.now() - started, count: results.length, results };
+    }
+    case "capy_subagents": {
+      const page = await api("GET", `/threads/${args.threadId}/subagents`);
+      return {
+        threadId: args.threadId,
+        subagents: (page.items || []).map((s) => ({
+          id: s.id,
+          path: s.subagentPath,
+          parentId: s.parentId,
+          title: s.title,
+          status: s.status,
+        })),
+      };
     }
     case "capy_stop_thread": {
       const receipt = await api("POST", `/threads/${args.threadId}/interrupt`);
