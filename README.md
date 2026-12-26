@@ -92,7 +92,9 @@ A thread without a `projectId` always starts in a folder Capy creates on the dev
 `capy_delegate` and `capy_wait_thread` follow the thread over Server-Sent Events
 (`GET /threads/{id}/stream?until=run`), so a call returns when Capy's run actually commits, not one
 poll tick later. A dropped connection reconnects with `Last-Event-ID` and replays nothing twice.
-When the stream answers non-200, the bridge falls back to status polling.
+When the stream answers non-200, the bridge falls back to status polling with an adaptive tick —
+0.5 s, doubling to a 3 s cap — so a quick run is caught at half a second and a long one costs no
+more than a flat interval once the cap is reached.
 
 Measured on one machine: 4.05 s to the reply over SSE against 5.34 s polling every 3 s.
 

@@ -4,7 +4,8 @@ import { createServer } from "node:http";
 const threads = new Map();
 let polls = new Map();
 let lastCreate = null;
-const streamStats = { requests: 0, drops: 0, resumes: 0, uploads: [] };
+const streamStats = { requests: 0, drops: 0, resumes: 0, uploads: [], statusPolls: 0 };
+let streamsDisabled = false;
 
 const server = createServer((req, res) => {
   let body = "";
@@ -17,6 +18,10 @@ const server = createServer((req, res) => {
     };
     if (req.method === "GET" && url.pathname === "/__last") return send(200, { lastCreate, streamStats });
     // The presigned PUT carries no Authorization header, matching the real upload flow.
+    if (req.method === "POST" && url.pathname === "/__config") {
+      streamsDisabled = JSON.parse(body).disableStreams === true;
+      return send(200, { streamsDisabled });
+    }
     if (req.method === "PUT" && url.pathname.startsWith("/upload/")) {
       streamStats.uploads.push({ fileId: url.pathname.slice("/upload/".length), bytes: Buffer.byteLength(body), contentType: req.headers["content-type"] });
       return send(200, {});
@@ -78,6 +83,7 @@ const server = createServer((req, res) => {
     if (stream && req.method === "GET") {
       const t = threads.get(stream[1]);
       if (!t) return send(404, { error: { code: "capy/ThreadNotFound" } });
+      if (streamsDisabled) return send(503, { error: { code: "capy/StreamUnavailable" } });
       streamStats.requests++;
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
       // The first connection drops after one frame, so the client must resume with Last-Event-ID.
@@ -103,6 +109,7 @@ const server = createServer((req, res) => {
       const t = threads.get(id);
       if (!t) return send(404, { error: { code: "capy/ThreadNotFound" } });
       if (!m[2] && req.method === "GET") {
+        streamStats.statusPolls++;
         const n = (polls.get(id) || 0) + 1;
         polls.set(id, n);
         if (n >= 2) t.status = "idle";
