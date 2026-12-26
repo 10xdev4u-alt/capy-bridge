@@ -8,7 +8,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const API = (process.env.CAPY_API_URL || "https://api.capy.ai/api/v1").replace(/\/+$/, "");
@@ -318,6 +318,58 @@ function loadWorkspaces() {
 const WORKSPACES = loadWorkspaces();
 
 const MAX_PARALLEL = 8;
+const MAX_FILE_BYTES = 262144000;
+
+const MEDIA_TYPES = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  pdf: "application/pdf",
+  txt: "text/plain",
+  md: "text/markdown",
+  json: "application/json",
+  log: "text/plain",
+  csv: "text/csv",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  zip: "application/zip",
+};
+
+const mediaTypeOf = (name) =>
+  MEDIA_TYPES[name.slice(name.lastIndexOf(".") + 1).toLowerCase()] || "application/octet-stream";
+
+// POST /files returns one presigned PUT per file; the bytes go straight there, with no
+// Authorization header, then the message references the returned fileId.
+async function uploadFiles(paths) {
+  const entries = paths.map((path) => {
+    const name = basename(path);
+    const stat = statSync(path);
+    if (!stat.isFile()) throw new Error(`${path} is not a file.`);
+    if (stat.size === 0) throw new Error(`${path} is empty.`);
+    if (stat.size > MAX_FILE_BYTES) throw new Error(`${path} is larger than the 250 MB Capy accepts.`);
+    return { path, name, mediaType: mediaTypeOf(name), sizeBytes: stat.size };
+  });
+  const { targets } = await api("POST", "/files", {
+    files: entries.map(({ name, mediaType, sizeBytes }) => ({ name, mediaType, sizeBytes })),
+  });
+  await Promise.all(
+    entries.map(async (entry, i) => {
+      const target = targets[i];
+      const res = await fetch(target.url, {
+        method: "PUT",
+        headers: { "Content-Type": entry.mediaType, "Content-Length": String(entry.sizeBytes) },
+        body: readFileSync(entry.path),
+        signal: AbortSignal.timeout(120_000),
+      });
+      if (!res.ok) throw new Error(`Upload of ${entry.name} failed with HTTP ${res.status}.`);
+    }),
+  );
+  return entries.map((entry, i) => ({ fileId: targets[i].fileId, name: entry.name }));
+}
 const MAX_REMEMBERED = 200;
 
 function rememberWorkspace(threadId, dir) {
@@ -451,6 +503,11 @@ const TOOLS = [
         threadId: { type: "string" },
         text: { type: "string" },
         delivery: { type: "string", enum: ["queue", "steer", "interrupt"], description: "Default queue: wait until current work finishes." },
+        files: {
+          type: "array",
+          items: { type: "string" },
+          description: "Absolute paths on this machine to attach. Each is uploaded first and referenced by fileId; 250 MB limit per file.",
+        },
       },
       required: ["threadId", "text"],
     },
@@ -600,12 +657,14 @@ async function callTool(name, args) {
       return summary(created);
     }
     case "capy_send_message": {
+      const files = args.files?.length ? await uploadFiles(args.files) : undefined;
       const receipt = await api("POST", `/threads/${args.threadId}/message`, {
         text: args.text,
         delivery: args.delivery || "queue",
         clientKey: crypto.randomUUID(),
+        ...(files ? { files } : {}),
       });
-      return { threadId: args.threadId, ...receipt };
+      return { threadId: args.threadId, ...(files ? { files } : {}), ...receipt };
     }
     case "capy_delegate_many": {
       const tasks = args.tasks || [];
