@@ -6,6 +6,7 @@ let polls = new Map();
 let lastCreate = null;
 const streamStats = { requests: 0, drops: 0, resumes: 0, uploads: [], statusPolls: 0, modelCalls: 0, projectCalls: 0 };
 let streamsDisabled = false;
+let streamErrors = false;
 
 const server = createServer((req, res) => {
   let body = "";
@@ -19,8 +20,10 @@ const server = createServer((req, res) => {
     if (req.method === "GET" && url.pathname === "/__last") return send(200, { lastCreate, streamStats });
     // The presigned PUT carries no Authorization header, matching the real upload flow.
     if (req.method === "POST" && url.pathname === "/__config") {
-      streamsDisabled = JSON.parse(body).disableStreams === true;
-      return send(200, { streamsDisabled });
+      const config = JSON.parse(body);
+      streamsDisabled = config.disableStreams === true;
+      streamErrors = config.streamError === true;
+      return send(200, { streamsDisabled, streamErrors });
     }
     if (req.method === "PUT" && url.pathname.startsWith("/upload/")) {
       streamStats.uploads.push({ fileId: url.pathname.slice("/upload/".length), bytes: Buffer.byteLength(body), contentType: req.headers["content-type"] });
@@ -85,8 +88,15 @@ const server = createServer((req, res) => {
     if (stream && req.method === "GET") {
       const t = threads.get(stream[1]);
       if (!t) return send(404, { error: { code: "capy/ThreadNotFound" } });
-      if (streamsDisabled) return send(503, { error: { code: "capy/StreamUnavailable" } });
       streamStats.requests++;
+      if (streamsDisabled) return send(503, { error: { code: "capy/StreamUnavailable" } });
+      if (streamErrors) {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write(": keepalive\n\n");
+        res.write('event: error\ndata: {"code":"internal","message":"boom"}\n\n');
+        res.end();
+        return;
+      }
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
       // The first connection drops after one frame, so the client must resume with Last-Event-ID.
       if (!req.headers["last-event-id"]) {
@@ -98,7 +108,8 @@ const server = createServer((req, res) => {
         return;
       }
       streamStats.resumes++;
-      res.write(`event: transcript\nid: 2\ndata: ${JSON.stringify({ id: "m2", source: "assistant", text: "Done: opened acme/app#42.", createdAt: "2026-12-08T00:01:00Z" })}\n\n`);
+      const payload = JSON.stringify({ id: "m2", source: "assistant", text: "Done: opened acme/app#42.", createdAt: "2026-12-08T00:01:00Z" });
+      res.write(`event: transcript\nid: 2\ndata: ${payload.slice(0, 20)}\ndata: ${payload.slice(20)}\n\n`);
       res.write(`event: done\ndata: {}\n\n`);
       t.status = "idle";
       res.end();
