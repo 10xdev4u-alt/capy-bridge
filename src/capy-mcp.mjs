@@ -8,7 +8,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -951,6 +951,8 @@ async function setup() {
   const projects = (await res.json()).items || [];
   mkdirSync(dirname(KEY_FILE()), { recursive: true });
   writeFileSync(KEY_FILE(), key, { mode: 0o600 });
+  // mode only applies to a new file; tighten one that already exists with looser permissions.
+  chmodSync(KEY_FILE(), 0o600);
   const folders = readLinkedFolders();
   process.stdout.write(
     [

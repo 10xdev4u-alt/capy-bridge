@@ -34,6 +34,16 @@ note(`saved file mode: ${mode.toString(8)}`);
 if (mode !== 0o600) throw new Error(`expected mode 600, got ${mode.toString(8)}`);
 if (ok.out.includes("test-key") || ok.err.includes("test-key")) throw new Error("the key was echoed");
 
+// An existing key file with looser permissions must be tightened, not left readable.
+const loose = mkdtempSync(join(tmpdir(), "capy-setup-loose-"));
+const { mkdirSync, writeFileSync } = await import("node:fs");
+mkdirSync(join(loose, ".config/capy"), { recursive: true });
+writeFileSync(join(loose, ".config/capy/api-key"), "old-key", { mode: 0o644 });
+const tightened = await runSetup({ home: loose, key: "test-key" });
+const looseMode = statSync(join(loose, ".config/capy/api-key")).mode & 0o777;
+note(`pre-existing 644 file -> exit=${tightened.code} mode after=${looseMode.toString(8)}`);
+if (tightened.code !== 0 || looseMode !== 0o600) throw new Error("existing key file was not tightened to 600");
+
 const bad = mkdtempSync(join(tmpdir(), "capy-setup-bad-"));
 const refused = await runSetup({ home: bad, key: "wrong-key" });
 note(`bad key -> exit=${refused.code} saved=${existsSync(join(bad, ".config/capy/api-key"))}`);
