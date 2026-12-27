@@ -29,9 +29,13 @@ sequenceDiagram
 Needs Node 18+ (or `bun`). No dependencies.
 
 ```bash
-# 1. a Capy API key — mint one at https://capy.ai/settings/api
-mkdir -p ~/.config/capy && printf 'capy_...' > ~/.config/capy/api-key && chmod 600 ~/.config/capy/api-key
+# 1. a Capy API key — mint one at https://capy.ai/settings/api, then:
+npx -y capy-bridge --setup
 ```
+
+`--setup` reads the key from `CAPY_API_KEY`, a pipe (`echo capy_... | capy-bridge --setup`), or a
+prompt, checks it against Capy, saves it to `~/.config/capy/api-key` at mode 600, and prints the
+projects, device and linked folders it found. It never echoes the key.
 
 The key is read from `CAPY_API_KEY` first, then `~/.config/capy/api-key`. It never goes in an
 agent's config file.
