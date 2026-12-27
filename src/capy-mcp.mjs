@@ -6,6 +6,7 @@
 //   CAPY_API_URL   optional, defaults to https://api.capy.ai/api/v1
 
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -692,7 +693,7 @@ const TOOLS = [
 
 // `runOn` defaults to the device: no cloud machine, no machine time billed.
 function threadBody(args) {
-  const body = { requestId: crypto.randomUUID(), message: args.message };
+  const body = { requestId: randomUUID(), message: args.message };
   if (args.workspace) body.message = workspaceBrief(args.workspace) + args.message;
   for (const key of ["projectId", "title", "model", "machineSize"]) {
     if (args[key]) body[key] = args[key];
@@ -732,7 +733,7 @@ async function callTool(name, args) {
       const receipt = await api("POST", `/threads/${args.threadId}/message`, {
         text: args.text,
         delivery: args.delivery || "queue",
-        clientKey: crypto.randomUUID(),
+        clientKey: randomUUID(),
         ...(files ? { files } : {}),
       });
       return { threadId: args.threadId, ...(files ? { files } : {}), ...receipt };
