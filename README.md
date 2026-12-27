@@ -1,5 +1,7 @@
 # capy-bridge
 
+[![test](https://github.com/10xdev4u-alt/capy-bridge/actions/workflows/test.yml/badge.svg)](https://github.com/10xdev4u-alt/capy-bridge/actions/workflows/test.yml)
+
 An MCP server that lets a coding agent hand work to [Capy](https://capy.ai) — and get the
 **diff** back instead of a description of it.
 
