@@ -15,11 +15,6 @@
   "engines": {
     "node": ">=18"
   },
-  "scripts": {
-    "test": "node test/bridge.test.mjs && node test/state.test.mjs",
-    "smoke": "node test/live-smoke.mjs",
-    "mock": "node test/mock-capy.mjs"
-  },
   "keywords": [
     "mcp",
     "mcp-server",
@@ -36,5 +31,10 @@
     "type": "git",
     "url": "git+https://github.com/10xdev4u-alt/capy-bridge.git"
   },
-  "dependencies": {}
+  "dependencies": {},
+  "scripts": {
+    "test": "node test/run-all.mjs",
+    "smoke": "node test/live-smoke.mjs",
+    "mock": "node test/mock-capy.mjs"
+  }
 }
