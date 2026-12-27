@@ -205,7 +205,13 @@ function makeFrameParser(onFrame) {
       buffer = buffer.slice(split + 2);
       const name = /^event: (.*)$/m.exec(frame)?.[1]?.trim();
       const id = /^id: (.*)$/m.exec(frame)?.[1]?.trim();
-      const data = /^data: (.*)$/m.exec(frame)?.[1];
+      // SSE allows several data: lines in one frame; the payload is their lines joined.
+      const data = frame
+        .split("\n")
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trimStart())
+        .join("\n");
+      if (!name && !data) continue; // a comment or keepalive frame
       let parsed = null;
       if (data) {
         try {
@@ -244,12 +250,19 @@ async function streamUntilRun(threadId, deadline) {
       return null;
     }
     let finished = false;
+    let errored = false;
     const parse = makeFrameParser((frame) => {
       if (frame.id) lastEventId = frame.id;
       if (frame.name === "transcript" && frame.data?.source === "assistant" && frame.data.text) {
         reply = frame.data.text;
       }
       if (frame.name === "done") finished = true;
+      // The server closes the stream after an error frame, so reconnecting would just fail
+      // again: hand back to the polling fallback instead.
+      if (frame.name === "error") {
+        errored = true;
+        finished = true;
+      }
     });
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -263,6 +276,7 @@ async function streamUntilRun(threadId, deadline) {
       // A dropped connection reconnects below with Last-Event-ID.
     }
     clearTimeout(timer);
+    if (errored) return reply ? { reply } : null;
     if (finished) return { reply };
     if (Date.now() > deadline) return { reply, timedOut: true };
   }

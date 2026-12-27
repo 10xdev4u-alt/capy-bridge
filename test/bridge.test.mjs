@@ -178,6 +178,26 @@ if (!fallback.reply?.includes("acme/app#42")) throw new Error("fallback poll did
 if (fallbackState.streamStats.statusPolls < 1) throw new Error("fallback never polled status");
 await fetch("http://127.0.0.1:8799/__config", { method: "POST", body: JSON.stringify({ disableStreams: false }) });
 
+// An SSE error frame closes the stream; the wait must fall back at once, not reconnect twice.
+await fetch("http://127.0.0.1:8799/__config", { method: "POST", body: JSON.stringify({ streamError: true }) });
+const erroredStream = JSON.parse(
+  (await rpc("tools/call", { name: "capy_create_thread", arguments: { message: "error frame" } })).result.content[0].text,
+);
+const beforeErrorStream = (await (await fetch("http://127.0.0.1:8799/__last")).json()).streamStats;
+const afterError = JSON.parse(
+  (
+    await rpc("tools/call", {
+      name: "capy_wait_thread",
+      arguments: { threadId: erroredStream.threadId, timeoutSeconds: 30 },
+    })
+  ).result.content[0].text,
+);
+const afterErrorState = await (await fetch("http://127.0.0.1:8799/__last")).json();
+note(`stream error frame -> reply=${JSON.stringify(afterError.reply)} streamRequests=${afterErrorState.streamStats.requests - beforeErrorStream.requests} polls=${afterErrorState.streamStats.statusPolls - beforeErrorStream.statusPolls}`);
+if (!afterError.reply?.includes("acme/app#42")) throw new Error("error frame did not fall back to the reply");
+if (afterErrorState.streamStats.requests - beforeErrorStream.requests !== 1) throw new Error("error frame caused a reconnect");
+await fetch("http://127.0.0.1:8799/__config", { method: "POST", body: JSON.stringify({ streamError: false }) });
+
 const sent = await rpc("tools/call", { name: "capy_send_message", arguments: { threadId: createdObj.threadId, text: "now open the PR" } });
 note(`send_message -> ${JSON.stringify(JSON.parse(sent.result.content[0].text))}`);
 
