@@ -29,7 +29,7 @@ function run(file) {
 let failed = 0;
 try {
   await waitForMock();
-  for (const file of ["./bridge.test.mjs", "./state.test.mjs"]) {
+  for (const file of ["./bridge.test.mjs", "./state.test.mjs", "./setup.test.mjs"]) {
     const code = await run(file);
     if (code !== 0) failed++;
   }

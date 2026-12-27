@@ -8,12 +8,13 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const run = promisify(execFile);
+const KEY_FILE = () => join(homedir(), ".config", "capy", "api-key");
 
 const API = (process.env.CAPY_API_URL || "https://api.capy.ai/api/v1").replace(/\/+$/, "");
 
@@ -21,10 +22,7 @@ const API = (process.env.CAPY_API_URL || "https://api.capy.ai/api/v1").replace(/
 // sourced a shell profile still works: ~/.config/capy/api-key, chmod 600.
 function readKey() {
   if (process.env.CAPY_API_KEY) return process.env.CAPY_API_KEY.trim();
-  for (const p of [
-    join(homedir(), ".config", "capy", "api-key"),
-    fileURLToPath(new URL("./.capy-key", import.meta.url)),
-  ]) {
+  for (const p of [KEY_FILE(), fileURLToPath(new URL("./.capy-key", import.meta.url))]) {
     try {
       const value = readFileSync(p, "utf8").trim();
       if (value) return value;
@@ -913,6 +911,70 @@ async function handle(msg) {
   if (id !== undefined) {
     send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
   }
+}
+
+async function setup() {
+  let key = (process.env.CAPY_API_KEY || "").trim();
+  if (!key) {
+    if (process.stdin.isTTY) {
+      process.stdout.write("Paste a Capy API key from https://capy.ai/settings/api: ");
+    }
+    key = await new Promise((resolve) => {
+      let data = "";
+      process.stdin.setEncoding("utf8");
+      process.stdin.on("data", (chunk) => {
+        data += chunk;
+        if (process.stdin.isTTY && data.includes("\n")) {
+          process.stdin.pause();
+          resolve(data.trim());
+        }
+      });
+      process.stdin.on("end", () => resolve(data.trim()));
+    });
+  }
+  if (!key) {
+    process.stderr.write("No key given. Pipe one in, set CAPY_API_KEY, or run it in a terminal.\n");
+    process.exit(1);
+  }
+  const res = await fetch(`${API}/projects`, {
+    headers: { Authorization: `Bearer ${key}` },
+    signal: AbortSignal.timeout(15_000),
+  }).catch(() => null);
+  if (!res) {
+    process.stderr.write(`Could not reach ${API}.\n`);
+    process.exit(1);
+  }
+  if (!res.ok) {
+    process.stderr.write(`Capy refused that key (HTTP ${res.status}). Nothing was saved.\n`);
+    process.exit(1);
+  }
+  const projects = (await res.json()).items || [];
+  mkdirSync(dirname(KEY_FILE()), { recursive: true });
+  writeFileSync(KEY_FILE(), key, { mode: 0o600 });
+  // mode only applies to a new file; tighten one that already exists with looser permissions.
+  chmodSync(KEY_FILE(), 0o600);
+  const folders = readLinkedFolders();
+  process.stdout.write(
+    [
+      `Saved to ${KEY_FILE()} (mode 600)`,
+      `Capy sees ${projects.length} project(s)`,
+      `Device: ${DEVICE_ID || "none found — set CAPY_DEVICE_ID, or sign in to the Capy desktop app"}`,
+      `Linked folders: ${folders.length ? folders.join(", ") : "none"}`,
+      "",
+      "Register the server with your agent, for example:",
+      "  T3 Code      Settings -> Tools -> MCP servers",
+      "  Claude Code  claude mcp add capy -s user -- npx -y capy-bridge",
+    ].join("\n") + "\n",
+  );
+}
+
+if (process.argv.includes("--version")) {
+  process.stdout.write(`${VERSION}\n`);
+  process.exit(0);
+}
+if (process.argv.includes("--setup")) {
+  await setup();
+  process.exit(0);
 }
 
 let buffer = "";
